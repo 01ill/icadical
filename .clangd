@@ -5,8 +5,11 @@ Diagnostics:
       - bugprone-*
       - performance-*
       - portability-*
+      - modernize-*
     Remove:
       - bugprone-easily-swappable-parameters
+      - modernize-use-trailing-return-type
+      - modernize-avoid-variadic-functions
 
 InlayHints:
   Enabled: true
