@@ -18,7 +18,8 @@ build/include/cadical: | build cadical
 	ln -s ../../cadical/src $@
 
 CADICAL_SRC = $(wildcard cadical/src/*.cpp cadical/src/*.hpp cadical/src/*.h)
-CADICAL_FLAGS = -a
+CADICAL_FLAGS =
+# CADICAL_FLAGS = -a
 
 cadical/build/makefile: makefile | cadical
 	cd cadical && ./configure $(CADICAL_FLAGS)
@@ -33,8 +34,11 @@ cadical:
 build:
 	mkdir -p $@
 
+test:
+	$(MAKE) -C test
+
 clean:
 	rm -rf build
 	# rm -rf cadical
 
-.PHONY: clean
+.PHONY: clean test

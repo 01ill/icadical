@@ -70,7 +70,7 @@ struct DecisionTree {
     std::vector<TreeNode> nodes;
 
     DecisionTree() {
-        nodes.emplace_back(TreeNode());
+        nodes.emplace_back();
     }
 
     std::vector<int> val_walk(int node_idx) {
@@ -141,7 +141,6 @@ static int build_decision_tree_dynamic(CaDiCaL::Solver * solver, std::vector<std
             backtrack = true;
             continue;
         }
-
 
         // we dont have any child nodes so create new ones and
         if (parent_node.left == -1) {
@@ -226,17 +225,8 @@ static bool write_icnf(const char *in_path, const char *out_path, const std::vec
     return static_cast<bool>(out);
 }
 
-static int localsearch_static_tree(CaDiCaL::Solver * solver,
-                        std::vector<std::vector<int>> & cubes, int depth,
-                        int rounds) {
-    solver->limit("localsearch", rounds);
-    solver->limit("conflicts", 0);
-    int res = solver->solve();
-    std::vector<int> most_flips = solver->localsearch_most_flipped(depth);
-    for (auto flip : most_flips) {
-        std::printf("count: %d\n", flip);
-    }
-    std::printf("\n");
+static int static_tree(const std::vector<int> & values, std::vector<std::vector<int>> & cubes) {
+    int depth = static_cast<int>(values.size());
     std::vector<int> assumptions{};
     DecisionTree dt = DecisionTree();
     int node_idx = 0;
@@ -291,7 +281,7 @@ static int localsearch_static_tree(CaDiCaL::Solver * solver,
 
         // we dont have any child nodes so create new ones and
         if (parent_node.left == -1) {
-            int splitter = most_flips[current_depth];
+            int splitter = values[current_depth];
             std::printf("lookahead: %d\n", splitter);
 
             TreeNode left = TreeNode();
@@ -320,8 +310,26 @@ static int localsearch_static_tree(CaDiCaL::Solver * solver,
     return 0;
 }
 
+static int localsearch_test(CaDiCaL::Solver * solver, int depth, int rounds) {
+    solver->limit("localsearch", rounds);
+    solver->limit("conflicts", 0);
+    int res = solver->solve();
+    std::vector<std::pair<int, int>> most_flips = solver->localsearch_most_flipped_with_counts(depth);
+    for (auto flip : most_flips) {
+        std::printf("var: %d, count: %d\n", flip.first, flip.second);
+    }
+
+    std::vector<std::pair<int, int>> broken = solver->localsearch_most_broken_with_counts(depth);
+    for (auto flip : broken) {
+        std::printf("var: %d, count: %d\n", flip.first, flip.second);
+    }
+
+    std::printf("\n");
+    return 0;
+}
+
 int main(int argc, char ** argv) {
-    CaDiCaL::Solver * solver = new CaDiCaL::Solver;
+    auto * solver = new CaDiCaL::Solver;
     solver->set_long_option("--verbose=3");
     std::vector<std::string> args(argv, argv + argc);
     std::vector<std::string> positionalPaths;
@@ -380,7 +388,6 @@ int main(int argc, char ** argv) {
                 return 1;
             }
         }
-
     }
     options.verbosity.set(_verbosity);
 
@@ -395,10 +402,6 @@ int main(int argc, char ** argv) {
     }
     if (positionalPaths.size() > 1) {
         options.icnfPath.set(positionalPaths[1]);
-    }
-
-    for (auto & elem : options.cadicalOptions) {
-        // solver->set_long_option(elem.c_str());
     }
 
     logger.section(0, "banner", false);
@@ -420,7 +423,6 @@ int main(int argc, char ** argv) {
     if (!options.cadicalOptions.empty()) {
         std::printf("c Passing the following settings to CaDiCaL:\n");
         for (auto & option : options.cadicalOptions) {
-            // TODO: actually set the option...
             solver->set_long_option(option.c_str());
             std::printf("c  %s\n", option.c_str());
         }
@@ -433,14 +435,23 @@ int main(int argc, char ** argv) {
                         options.cnfPath.get().c_str());
         return 1;
     }
-    std::vector<std::vector<int>> cubes;
-    // localsearch_test(solver);
-    localsearch_static_tree(solver, cubes, 13, 100);
-    std::printf("generated cubes: %zu\n", cubes.size());
-    write_icnf(options.cnfPath.get().c_str(), options.icnfPath.get().c_str(), cubes);
 
-    int result = 0;
-    // build_decision_tree_dynamic(solver, cubes, options.depth.get());
-    // write_icnf(options.cnfPath.get().c_str(), options.icnfPath.get().c_str(), cubes);
-    return result;
+    int depth = 13;
+    int rounds = 100;
+    solver->limit("localsearch", rounds);
+    solver->limit("conflicts", 0);
+    std::vector<std::vector<int>> cubes;
+    (void) solver->solve();
+
+    std::vector<std::pair<int, int>> broken = solver->localsearch_most_broken_with_counts(depth);
+    std::vector<int> values;
+    values.reserve(broken.size());
+    for (auto pair : broken) {
+        values.push_back(pair.first);
+    }
+    static_tree(values, cubes);
+    write_icnf(options.cnfPath.get().c_str(), options.icnfPath.get().c_str(),
+               cubes);
+    // localsearch_test(solver, 13, 100);
+    return 0;
 }

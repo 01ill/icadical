@@ -72,7 +72,6 @@ bool read_cnf(CaDiCaL::Solver * solver, const std::string & file_path, int stric
     bool isIncremental; // iCNF-Header gefunden?
     int vars;           // größte Variablen-ID
     std::vector<int> assumptions;
-    int num_cubes = 0;
     const char * err;
 
     if (file_path == "<stdin>") {
@@ -91,17 +90,18 @@ bool read_cnf(CaDiCaL::Solver * solver, const std::string & file_path, int stric
 
     // cubes are just a flat array and Cadical doesnt return the num so we have
     // to go through it again
-    int lastElem = 0;
-    for (auto elem : assumptions) {
-        if (!lastElem) {
-            cubes->emplace_back(); // start with new cube
-        }
-        lastElem = elem;
-        if (!elem) {
-            num_cubes++;
-            lastElem = 0;
-        } else {
-            cubes[num_cubes].emplace_back((lastElem = elem));
+    if (cubes) {
+        int lastElem = 0;
+        for (auto elem : assumptions) {
+            if (!lastElem) {
+                cubes->emplace_back(); // start with new cube
+            }
+            if (!elem) {
+                lastElem = 0;
+            } else {
+                cubes->back().push_back(elem);
+                lastElem = elem;
+            }
         }
     }
     assumptions.clear();

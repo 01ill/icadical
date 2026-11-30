@@ -72,7 +72,7 @@ struct Options {
 
     iCadicalOption<std::string> icnfPath{"<input.icnf>",
                                          "path of the icnf file", "<stdin>"};
-    iCadicalOption<std::string> proofPath{"<proof>", "path of the proof file",
+    iCadicalOption<std::string> proofPath{"<proof-prefix>", "path of the proof file",
                                           "no output"};
     iCadicalOption<std::string> statsPath{
         "--stats-file <path>", "output statistics to separate file", "stdout"};
@@ -655,10 +655,6 @@ int main(int argc, char ** argv) {
         return 1;
     }
 
-    for (auto & elem : options.cadicalOptions) {
-        mainWorker.solver->set_long_option(elem.c_str());
-    }
-
     logger.section(0, "banner", false);
 
     mainWorker.solver->build(stdout);
@@ -678,7 +674,6 @@ int main(int argc, char ** argv) {
     if (!options.cadicalOptions.empty()) {
         std::printf("c Passing the following settings to CaDiCaL:\n");
         for (auto & option : options.cadicalOptions) {
-            // TODO: actually set the option...
             mainWorker.solver->set_long_option(option.c_str());
             std::printf("c  %s\n", option.c_str());
         }
@@ -691,6 +686,8 @@ int main(int argc, char ** argv) {
                      options.icnfPath.get().c_str());
         return 1;
     }
+
+    numCubes = static_cast<int>(cubes.size());
 
     if (options.optimization.get() > 0) {
         mainWorker.solver->optimize(options.optimization.get());
