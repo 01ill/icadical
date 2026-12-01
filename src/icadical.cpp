@@ -11,6 +11,7 @@ TODO:  -d|--drup   <path-prefix-for-traces>
 #include <cassert>
 #include <cmath>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <mutex>
@@ -25,6 +26,7 @@ TODO:  -d|--drup   <path-prefix-for-traces>
 #include "cadical/resources.hpp"
 #include "cadical/terminal.hpp"
 #include "cadical/util.hpp"
+#include "cadical/tracer.hpp"
 
 struct Options {
     iCadicalOption<int> quiet{"quiet",
@@ -106,6 +108,15 @@ struct Options {
 static Options options;
 static Logger logger;
 
+struct ClauseCollector : public CaDiCaL::Tracer {
+    std::vector<int> lits;
+    void add_original_clause(int64_t, bool, const std::vector<int> &clause, bool = false) override {
+        lits.insert(lits.end(), clause.begin(), clause.end());
+        lits.push_back(0);
+    }
+};
+static ClauseCollector collector{};
+
 struct Worker : CaDiCaL::Terminator {
     const int id;    // für Logging
     int lastJob{-1}; // letzter Job, den der Worker bearbeitet hat -> beim
@@ -123,10 +134,17 @@ struct Worker : CaDiCaL::Terminator {
     std::unique_ptr<CaDiCaL::Solver> solver;
     Worker() = delete; // MUST always have an id so forbid default constructor
     Worker(const int i) : id(i), solver(new CaDiCaL::Solver) {}
-    ~Worker() {
+    ~Worker() override {
         // with unique_ptr the solver is deleted automatically after we
         // destruct our Worker
         solver->disconnect_terminator();
+
+        if (proof) {
+            fclose(proof);
+        }
+        if (post) {
+            fclose(post);
+        }
     }
     // cadical has Terminator-Interface. We connect this Terminator in
     // initialization the solver checks this method "regularly" and if it
@@ -134,9 +152,34 @@ struct Worker : CaDiCaL::Terminator {
     // kill signal to Cadical but just implement this
     bool terminate() override;
     void initWorker(Worker * mainWorker) {
-        mainWorker->solver->copy(*this->solver);
+        // proof is wanted
+        if (options.proofPath.get() != options.proofPath.def) {
+            for (auto & option : options.cadicalOptions) {
+                solver->set_long_option(option.c_str());
+            }
+            char proof_str[64];
+            snprintf(proof_str, sizeof proof_str, "%s-%d.proof", options.proofPath.get().c_str(), id);
+            proof = fopen(proof_str, "w");
+            if (!proof) {
+                msg(0, "ERROR OPENING PROOF");
+            }
+            solver->trace_proof(proof, "const char *name");
+
+            snprintf(proof_str, sizeof proof_str, "%s-%d.post", options.proofPath.get().c_str(), id);
+            post = fopen(proof_str, "w");
+            if (!post) {
+                msg(0, "ERROR OPENING POST");
+            }
+        }
+
+        // mainWorker->solver->copy(*this->solver);
+        for (int lit : collector.lits) {
+            solver->add(lit);
+        }
+
         this->solver->connect_terminator(this);
         this->msg(1, "worker initialized");
+
         startTime = CaDiCaL::absolute_real_time();
         startTimeProcess = CaDiCaL::absolute_process_time();
     }
@@ -145,6 +188,9 @@ struct Worker : CaDiCaL::Terminator {
         endTimeProcess = CaDiCaL::absolute_process_time();
         realTime = endTime - startTime;
         realTimeProcess = endTimeProcess - startTimeProcess;
+        if (options.proofPath.get() != options.proofPath.def && proof) {
+            solver->close_proof_trace();
+        }
     }
     void work();
     void msg(int level, const char * fmt...) const;
@@ -203,8 +249,8 @@ static std::mutex assumptionMutex;
 
 static std::vector<std::vector<int>> cubes;
 static std::vector<std::vector<int>> failedAssumptions;
-static std::vector<Worker *> workers;
-static Worker * winningWorker;
+static std::vector<std::unique_ptr<Worker>> workers;
+static std::unique_ptr<Worker> winningWorker;
 
 FILE * histFile;
 FILE * statsFile;
@@ -254,11 +300,11 @@ static void showProgress(bool finish = false) {
 }
 
 bool Worker::terminate() {
+    bool found = satFound.load();
     msg(2, "early termination check on worker %d: %s", id,
-        satFound.load() ? "succeeded" : "failed");
-    return satFound.load(std::memory_order_relaxed);
+        found ? "succeeded" : "failed");
+    return found;
 }
-
 
 void Worker::work() {
     int jobId = -1;
@@ -403,20 +449,20 @@ void Worker::work() {
         // will be preserved by copy() as the irredundant clauses are copied
         // if it is redundant then we dont care anyways
         // must be done before copy() to find out the failed literals
-        if (!options.noAssumptions.get()) {
+        if (!options.noAssumptions.get() || (options.proofPath.get() != options.proofPath.def && post)) {
+            std::vector<int> _failedAssumptions;
+
             if (result == CaDiCaL::Status::UNSATISFIABLE) {
                 // assert(solver->state() == CaDiCaL::State::UNSATISFIED);
-                std::vector<int> _failedAssumptions;
                 // In Cadical the assumptions get reversed (cf.
                 // cadical.cpp:773) here we only change the view while
                 // iterating so it has to be reversed also here or else we get
                 // differing results from Cadical
                 if (options.noReverse.get()) {
-                    for (auto it = currentAssumptions.begin();
-                         it != currentAssumptions.end(); ++it) {
-                        if (solver->failed(*it)) {
-                            msg(1, "FAILED %d ADDING %d", *it, -*it);
-                            _failedAssumptions.push_back(-*it);
+                    for (int currentAssumption : currentAssumptions) {
+                        if (solver->failed(currentAssumption)) {
+                            msg(1, "FAILED %d ADDING %d", currentAssumption, -currentAssumption);
+                            _failedAssumptions.push_back(-currentAssumption);
                             // failedAssumptions.push_back(lit);
                             // solver->add(-lit); (changes the solver state
                             // ...)
@@ -434,6 +480,8 @@ void Worker::work() {
                         }
                     }
                 }
+            }
+            if (!options.noAssumptions.get()) {
                 if (!_failedAssumptions.empty()) {
                     // will be replayed in the beginning if allAssumptions is
                     // set if not it might be difficult to find it again so
@@ -445,6 +493,14 @@ void Worker::work() {
                             assumptionMutex);
                         failedAssumptions.emplace_back(_failedAssumptions);
                     }
+                }
+            }
+            if (options.proofPath.get() != options.proofPath.def && post) {
+                if (!_failedAssumptions.empty()) {
+                    for (int lit : _failedAssumptions) {
+                        fprintf(post, "%d ", lit);
+                    }
+                    fputs("0\n", post);
                 }
             }
         }
@@ -468,8 +524,21 @@ void Worker::work() {
     msg(1, "worker has finished");
 }
 
+void stop() {
+    workers.clear();
+    if (histFile) {
+        fclose(histFile);
+    }
+    if (statsFile) {
+        fclose(statsFile);
+    }
+    if (resultsFile) {
+        fclose(resultsFile);
+    }
+}
+
 int main(int argc, char ** argv) {
-    Worker mainWorker(-1);
+    std::unique_ptr<Worker> mainWorker(new Worker(-1));
     // default number of workers is just the amount of logical processors we
     // have but might also return 0
     options.numWorkers.def =
@@ -495,6 +564,7 @@ int main(int argc, char ** argv) {
         }
         if (arg == "-h" || arg == "--help") {
             printUsage();
+            stop();
             return 0;
         } else if (arg == "-v") {
             _verbosity++;
@@ -509,6 +579,7 @@ int main(int argc, char ** argv) {
                     "parse error: num-workers needs a numeric amount of "
                     "workers "
                     "supplied");
+                stop();
                 return 1;
             } else {
                 int val;
@@ -517,6 +588,7 @@ int main(int argc, char ** argv) {
                         "parse error: num-workers needs an int argument "
                         "(supplied: %s)",
                         args[i].c_str());
+                    stop();
                     return 1;
                 }
                 if (val < 1) {
@@ -524,6 +596,7 @@ int main(int argc, char ** argv) {
                         "parse error: num-workers needs to be at least 1 "
                         "(supplied: %s)",
                         args[i].c_str());
+                    stop();
                     return 1;
                 }
                 options.numWorkers.set(val);
@@ -548,6 +621,7 @@ int main(int argc, char ** argv) {
             if (argc <= ++i) {
                 logger.error(
                     "parse error: optimization needs a number supplied");
+                stop();
                 return 1;
             }
             int val;
@@ -556,6 +630,7 @@ int main(int argc, char ** argv) {
                     "parse error: decision-limit needs an int argument "
                     "(supplied: %s)",
                     args[i].c_str());
+                stop();
                 return 1;
             }
         } else if (arg == "--decision-limit" || arg == "-d") {
@@ -563,6 +638,7 @@ int main(int argc, char ** argv) {
             if (argc <= ++i) {
                 logger.error(
                     "parse error: decision-limit needs a number supplied");
+                stop();
                 return 1;
             } else {
                 int val;
@@ -572,6 +648,7 @@ int main(int argc, char ** argv) {
                         "(supplied: "
                         "%s)",
                         args[i].c_str());
+                    stop();
                     return 1;
                 }
                 options.decisionLimit.set(val);
@@ -581,6 +658,7 @@ int main(int argc, char ** argv) {
             if (argc <= ++i) {
                 logger.error(
                     "parse error: decision-limit needs a number supplied");
+                stop();
                 return 1;
             } else {
                 int val;
@@ -590,6 +668,7 @@ int main(int argc, char ** argv) {
                         "(supplied: "
                         "%s)",
                         args[i].c_str());
+                    stop();
                     return 1;
                 }
                 options.conflictLimit.set(val);
@@ -598,6 +677,7 @@ int main(int argc, char ** argv) {
             if (argc <= ++i) {
                 logger.error(
                     "parse error: result-file needs a file path supplied");
+                stop();
                 return 1;
             } else {
                 resultsFile = fopen(args[i].c_str(), "w");
@@ -609,6 +689,7 @@ int main(int argc, char ** argv) {
                         "(supplied "
                         "path: %s)",
                         args[i].c_str());
+                    stop();
                     return 1;
                 }
             }
@@ -616,6 +697,7 @@ int main(int argc, char ** argv) {
             if (argc <= ++i) {
                 logger.error(
                     "parse error: hist-file needs a file path supplied");
+                stop();
                 return 1;
             } else {
                 histFile = fopen(args[i].c_str(), "w");
@@ -627,6 +709,7 @@ int main(int argc, char ** argv) {
                         "(supplied "
                         "path: %s)",
                         args[i].c_str());
+                    stop();
                     return 1;
                 }
             }
@@ -634,6 +717,7 @@ int main(int argc, char ** argv) {
             if (argc <= ++i) {
                 logger.error(
                     "parse error: stats-file needs a file path supplied");
+                stop();
                 return 1;
             } else {
                 statsFile = fopen(args[i].c_str(), "w");
@@ -643,12 +727,14 @@ int main(int argc, char ** argv) {
                     logger.error("parse error: stats file could not be opened "
                                  "(supplied path: %s)",
                                  args[i].c_str());
+                    stop();
                     return 1;
                 }
             }
         } else if (arg == "--strict") {
             if (argc <= ++i) {
                 logger.error("parse error: strict needs a number supplied");
+                stop();
                 return 1;
             } else {
                 int val;
@@ -656,12 +742,14 @@ int main(int argc, char ** argv) {
                     logger.error("parse error: strict needs an int argument "
                                  "(supplied: %s)",
                                  args[i].c_str());
+                    stop();
                     return 1;
                 }
                 if (val < 0 || val > 2) {
                     logger.error("parse error: strict needs to be 0, 1 or 2 "
                                  "(supplied: %d)",
                                  val);
+                    stop();
                     return 1;
                 } else {
                     options.strictParsing.set(val);
@@ -670,12 +758,13 @@ int main(int argc, char ** argv) {
         }
         // all options which are unknown are assummed to be passed to cadical
         else {
-            if (mainWorker.solver->is_valid_long_option(arg.c_str())) {
+            if (mainWorker->solver->is_valid_long_option(arg.c_str())) {
                 options.cadicalOptions.emplace_back(arg);
             } else {
                 logger.error("parse error: option not recognised by cadical! "
                              "(supplied: %s)",
                              arg.c_str());
+                stop();
                 return 1;
             }
         }
@@ -687,6 +776,7 @@ int main(int argc, char ** argv) {
         logger.error(
             "parse error: too many positional parameters supplied! wont "
             "continue!");
+        stop();
         return 1;
     }
     if (positionalPaths.size() > 0) {
@@ -701,18 +791,20 @@ int main(int argc, char ** argv) {
             "parse error: --all-assumptions and --no-assumptions can't be "
             "used "
             "together");
+        stop();
         return 1;
     }
 
     if (options.noMelt.get() && !options.freezeCubes.get()) {
         logger.error("parse error: --no-melt is only respected when used with "
                      "--freeze");
+        stop();
         return 1;
     }
 
     logger.section(0, "banner", false);
 
-    mainWorker.solver->build(stdout);
+    mainWorker->solver->build(stdout);
     logger.section(0, "parsed arguments", false);
     std::printf("c Using the following settings:\n");
     for (auto option : options.intOptions) {
@@ -726,26 +818,33 @@ int main(int argc, char ** argv) {
                         option->get().c_str());
         }
     }
+
+    // settings for lidrup proof (dont write it in binary)
+    options.cadicalOptions.emplace_back("--lidrup=1");
+    options.cadicalOptions.emplace_back("--binary=0");
+
     if (!options.cadicalOptions.empty()) {
         std::printf("c Passing the following settings to CaDiCaL:\n");
         for (auto & option : options.cadicalOptions) {
-            mainWorker.solver->set_long_option(option.c_str());
+            mainWorker->solver->set_long_option(option.c_str());
             std::printf("c  %s\n", option.c_str());
         }
     }
+    mainWorker->solver->connect_proof_tracer(&collector, false);
 
     logger.section(0, "parsing input");
 
-    if (!read_cnf(mainWorker.solver.get(), options.icnfPath.get(), options.strictParsing.get(), &logger, &cubes)) {
+    if (!read_cnf(mainWorker->solver.get(), options.icnfPath.get(), options.strictParsing.get(), &logger, &cubes)) {
         logger.error("couldnt read file %s. stopping!",
                      options.icnfPath.get().c_str());
+        stop();
         return 1;
     }
-
+    mainWorker->solver->disconnect_proof_tracer(&collector);
     numCubes = static_cast<int>(cubes.size());
 
     if (options.optimization.get() > 0) {
-        mainWorker.solver->optimize(options.optimization.get());
+        mainWorker->solver->optimize(options.optimization.get());
     }
 
     // mainWorker.solver->simplify();
@@ -754,9 +853,9 @@ int main(int argc, char ** argv) {
         std::printf("c no cubes could be parsed. continuing to solve with a "
                     "single worker\n");
         options.numWorkers.set(0);
-        mainWorker.result = mainWorker.solver->solve();
-        result = mainWorker.result;
-        winningWorker = &mainWorker;
+        mainWorker->result = mainWorker->solver->solve();
+        result = mainWorker->result;
+        winningWorker = std::move(mainWorker);
     } else {
         // initialize global vectors
         cubeTimes.assign(numCubes, -1.0);
@@ -765,12 +864,15 @@ int main(int argc, char ** argv) {
         // failedAssumptions.assign(numCubes, std::vector<int>());
 
         logger.section(0, "incremental solving");
+
+        // dont spawn useless threads if there are only few cubes
+        options.numWorkers.set(std::min(options.numWorkers.get(), numCubes));
         logger.msg(0, "starting to solve %d cubes with %d workers\nc", numCubes,
                 options.numWorkers.get());
         for (int i = 0; i < options.numWorkers.get(); i++) {
-            workers.push_back(new Worker(i));
-            workers[i]->initWorker(&mainWorker);
-            int highestVar = mainWorker.solver->vars();
+            workers.emplace_back(new Worker(i));
+            workers[i]->initWorker(mainWorker.get());
+            int highestVar = mainWorker->solver->vars();
             if (options.freezeCubes.get()) {
                 for (int j = 1; j < highestVar; j++) {
                     workers[i]->solver->freeze(j);
@@ -783,7 +885,6 @@ int main(int argc, char ** argv) {
         totalStartTime = CaDiCaL::absolute_real_time();
         for (int i = 0; i < options.numWorkers.get(); i++) {
             threads.emplace_back([i] {
-                // workers[i]->initWorker(&mainWorker);
                 workers[i]->work();
             });
         }
@@ -814,13 +915,13 @@ int main(int argc, char ** argv) {
         // we can only report UNSAT if all cubes were UNSAT
         for (auto & worker : workers) {
             if (!winningWorker) {
-                winningWorker = worker;
+                winningWorker = std::move(worker);
                 logger.msg(1, "worker %d is the winning worker",
                             winningWorker->id);
                 continue;
             }
             if (worker->result == CaDiCaL::Status::SATISFIABLE) {
-                winningWorker = worker;
+                winningWorker = std::move(worker);
                 result = CaDiCaL::Status::SATISFIABLE;
                 break;
             }
@@ -849,7 +950,7 @@ int main(int argc, char ** argv) {
         fputs("s UNKNOWN\n", resultsFile);
     }
     std::printf("c\n");
-    // section(0, "statistics");
+
     winningWorker->solver->statistics();
 
     logger.section(0, "resources");
@@ -866,12 +967,10 @@ int main(int argc, char ** argv) {
         fclose(histFile);
     }
 
-    if (resultsFile) {
-        fclose(resultsFile);
-    }
-
     logger.section(0, "shutting down");
     logger.msg(0, "%d\nc", winningWorker->result);
+
+    stop();
     return winningWorker->result;
     // exit(winningWorker->result);
 }

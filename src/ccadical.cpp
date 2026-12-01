@@ -20,6 +20,7 @@ struct Options {
     iCadicalOption<std::string> icnfPath{"<output.icnf>",
                                          "path of the output icnf file", "stdout"};
     iCadicalOption<int> depth{"depth", "specify maximum amount of split variables, i.e. cube length", 10};
+    iCadicalOption<int> rounds{"rounds", "rounds of local search", 50};
     std::vector<iCadicalOption<std::string> *> stringOptions;
     std::vector<iCadicalOption<int> *> intOptions;
     // also pass explicitly given options to CaDiCaL
@@ -30,7 +31,7 @@ struct Options {
     Options() {
         stringOptions = {&icnfPath, &cnfPath};
         intOptions = {
-            &verbosity,  &quiet, &depth
+            &verbosity,  &quiet, &depth, &rounds,
         };
     }
 };
@@ -375,6 +376,19 @@ int main(int argc, char ** argv) {
                 return 1;
             }
             options.depth.set(val);
+        } else  if (arg == "--rounds") {
+            if (argc <= ++i) {
+                logger.error("parse error: rounds needs a number supplied");
+                return 1;
+            }
+            int val;
+            if (!CaDiCaL::parse_int_str(args[i].c_str(), val)) {
+                logger.error("parse error: rounds needs an int argument "
+                             "(supplied: %s)",
+                             args[i].c_str());
+                return 1;
+            }
+            options.rounds.set(val);
         }
         // all options which are unknown are assummed to be passed to
         // cadical
@@ -436,17 +450,21 @@ int main(int argc, char ** argv) {
         return 1;
     }
 
-    int depth = 13;
-    int rounds = 100;
-    solver->limit("localsearch", rounds);
+    solver->limit("localsearch", options.rounds.get());
     solver->limit("conflicts", 0);
     std::vector<std::vector<int>> cubes;
     (void) solver->solve();
 
-    std::vector<std::pair<int, int>> broken = solver->localsearch_most_broken_with_counts(depth);
     std::vector<int> values;
-    values.reserve(broken.size());
-    for (auto pair : broken) {
+
+    // std::vector<std::pair<int, int>> broken = solver->localsearch_most_broken_with_counts(options.depth.get());
+    // values.reserve(broken.size());
+    // for (auto pair : broken) {
+    //     values.push_back(pair.first);
+    // }
+    std::vector<std::pair<int, int>> flips = solver->localsearch_most_flipped_with_counts(options.depth.get());
+    values.reserve(flips.size());
+    for (auto pair : flips) {
         values.push_back(pair.first);
     }
     static_tree(values, cubes);
