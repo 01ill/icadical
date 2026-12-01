@@ -18,6 +18,7 @@ TODO:  -d|--drup   <path-prefix-for-traces>
 #include <thread>
 #include <utility>
 #include <vector>
+#include <array>
 
 #include "common.hpp"
 #include "cadical/cadical.hpp"
@@ -29,6 +30,7 @@ struct Options {
     iCadicalOption<int> quiet{"quiet",
                               "do not print messages from the workers", 0};
     iCadicalOption<int> verbosity{"verbosity", "sets the verbose level", 0};
+    iCadicalOption<int> noWitness{"no-witness", "dont print a witness", 0};
     iCadicalOption<int> progressBar{
         "progress-bar", "shows a progress bar and silences all output", 0};
     // dont add the assumptions in reverse order
@@ -74,6 +76,8 @@ struct Options {
                                          "path of the icnf file", "<stdin>"};
     iCadicalOption<std::string> proofPath{"<proof-prefix>", "path of the proof file",
                                           "no output"};
+    iCadicalOption<std::string> resultPath{"--result-path <path>", "path of the result file",
+                                          "stdout"};
     iCadicalOption<std::string> statsPath{
         "--stats-file <path>", "output statistics to separate file", "stdout"};
     iCadicalOption<std::string> histPath{
@@ -88,13 +92,14 @@ struct Options {
     std::vector<std::string> cadicalConfigurations;
 
     Options() {
-        stringOptions = {&icnfPath, &proofPath, &statsPath, &histPath};
+        stringOptions = {&icnfPath, &proofPath, &resultPath, &statsPath, &histPath};
         intOptions = {
             &verbosity,      &progressBar,  &noReverse,
             &noFlush,        &freezeCubes,  &conflictLimit,
             &decisionLimit,  &quiet,        &noAssumptions,
             &allAssumptions, &noMelt,       &deterministicScheduling,
             &numWorkers,     &optimization, &strictParsing,
+            &noWitness,
         };
     }
 };
@@ -143,6 +148,7 @@ struct Worker : CaDiCaL::Terminator {
     }
     void work();
     void msg(int level, const char * fmt...) const;
+    void print_witness(FILE *file);
 };
 
 void Worker::msg(int level, const char * fmt, ...) const {
@@ -154,6 +160,32 @@ void Worker::msg(int level, const char * fmt, ...) const {
     logger.vmsg(this->id, level, fmt, ap);
     va_end(ap);
 }
+
+void Worker::print_witness(FILE *file) {
+    int maxVar = solver->vars();
+    // shamelessly steal print_witness() function from cadical
+    int lineLength = 0; // ignore 'v' in the beginning
+    for (int lit = 1; lit <= maxVar; lit++) {
+        if (!lineLength) {
+            fputs("v", file);
+        }
+        int val = solver->val(lit);
+        if (!val) {
+            continue;
+        }
+        char witness_str[32];
+        int len = snprintf(witness_str, sizeof witness_str, " %d",
+                           val); // still returns the 'would be' length
+        if (lineLength + len > 80) {
+            fputs("\nv", file);
+            lineLength = 0;
+        }
+        lineLength += len;
+        fputs(witness_str, file);
+    }
+    fputs(" 0\n", file);
+}
+
 static double totalStartTime;
 static double totalStartTimeProcess;
 static std::vector<double> cubeTimes;
@@ -176,6 +208,7 @@ static Worker * winningWorker;
 
 FILE * histFile;
 FILE * statsFile;
+FILE * resultsFile;
 
 static void printUsage() {
     std::printf(
@@ -467,6 +500,8 @@ int main(int argc, char ** argv) {
             _verbosity++;
         } else if (arg == "--quiet" || arg == "-q") {
             options.quiet.set(1);
+        } else if (arg == "--no-witness") {
+            options.noWitness.set(1);
         } else if (arg == "--num-workers") {
             // we have to check the next arg
             if (argc <= ++i) {
@@ -559,13 +594,32 @@ int main(int argc, char ** argv) {
                 }
                 options.conflictLimit.set(val);
             }
+        } else if (arg == "--result-file") {
+            if (argc <= ++i) {
+                logger.error(
+                    "parse error: result-file needs a file path supplied");
+                return 1;
+            } else {
+                resultsFile = fopen(args[i].c_str(), "w");
+                if (resultsFile) {
+                    options.resultPath.set(args[i]);
+                } else {
+                    logger.error(
+                        "parse error: result file could not be opened "
+                        "(supplied "
+                        "path: %s)",
+                        args[i].c_str());
+                    return 1;
+                }
+            }
         } else if (arg == "--hist-file") {
             if (argc <= ++i) {
                 logger.error(
                     "parse error: hist-file needs a file path supplied");
                 return 1;
             } else {
-                if ((histFile = fopen(args[i].c_str(), "w"))) {
+                histFile = fopen(args[i].c_str(), "w");
+                if (histFile) {
                     options.histPath.set(args[i]);
                 } else {
                     logger.error(
@@ -582,7 +636,8 @@ int main(int argc, char ** argv) {
                     "parse error: stats-file needs a file path supplied");
                 return 1;
             } else {
-                if ((statsFile = fopen(args[i].c_str(), "w"))) {
+                statsFile = fopen(args[i].c_str(), "w");
+                if (statsFile) {
                     options.statsPath.set(args[i]);
                 } else {
                     logger.error("parse error: stats file could not be opened "
@@ -777,36 +832,23 @@ int main(int argc, char ** argv) {
 
     logger.section(0, "result");
 
+    if (!resultsFile) {
+        resultsFile = stdout;
+    }
+    logger.msg(0, "writing result to '%s'", options.resultPath.get().c_str());
+
     if (result == CaDiCaL::Status::SATISFIABLE) {
         // we have a winner! now print the result
-        std::printf("s SATISFIABLE\n");
-        int maxVar = winningWorker->solver->vars();
-        // shamelessly steal print_witness() function from cadical
-        int lineLength = 0; // ignore 'v' in the beginning
-        for (int lit = 1; lit <= maxVar; lit++) {
-            if (!lineLength) {
-                std::printf("v");
-            }
-            int val = winningWorker->solver->val(lit);
-            if (!val) {
-                continue;
-            }
-            int len = snprintf(nullptr, 0, " %d",
-                               val); // still returns the 'would be' length
-            if (lineLength + len > 80) {
-                std::printf("\nv");
-                lineLength = 0;
-            }
-            lineLength += len;
-            std::printf(" %d", val);
+        fputs("s SATISFIABLE\n", resultsFile);
+        if (!options.noWitness.get()) {
+            winningWorker->print_witness(resultsFile);
         }
-        std::printf(" 0\nc\n");
     } else if (result == CaDiCaL::Status::UNSATISFIABLE) {
-        std::printf("s UNSATISFIABLE\nc\n");
+        fputs("s UNSATISFIABLE\n", resultsFile);
     } else {
-        std::printf("s UNKNOWN\nc\n");
+        fputs("s UNKNOWN\n", resultsFile);
     }
-
+    std::printf("c\n");
     // section(0, "statistics");
     winningWorker->solver->statistics();
 
@@ -822,6 +864,10 @@ int main(int argc, char ** argv) {
         }
         fflush(histFile);
         fclose(histFile);
+    }
+
+    if (resultsFile) {
+        fclose(resultsFile);
     }
 
     logger.section(0, "shutting down");
