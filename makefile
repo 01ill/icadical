@@ -3,13 +3,16 @@ CXXFLAGS = -g -Wall -Wextra -O3 -std=c++11 -pthread -pedantic
 CPPFLAGS = -Ibuild/include
 # CXXFLAGS = -g -Wall -Wextra -O3 -std=c++11 -pthread -pedantic -fsanitize=address
 
-all: build/icadical build/ccadical
+all: build/icadical build/ccadical build/cube_check
 
 build/icadical: src/icadical.cpp src/common.hpp cadical/build/libcadical.a | build/include/cadical
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) src/icadical.cpp cadical/build/libcadical.a -o $@
 
 build/ccadical: src/ccadical.cpp src/common.hpp cadical/build/libcadical.a | build/include/cadical
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) src/ccadical.cpp cadical/build/libcadical.a -o $@
+
+build/cube_check: src/cube_check.cpp src/common.hpp cadical/build/libcadical.a | build/include/cadical
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) src/cube_check.cpp cadical/build/libcadical.a -o $@
 
 # link the src directory of cadical to the build directory
 # this way we can omit the "src" in the header imports

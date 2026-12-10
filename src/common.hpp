@@ -51,6 +51,7 @@ struct Logger {
             stderr, "%sicadical: %serror:%s ", CaDiCaL::terr.bold_code(),
             CaDiCaL::terr.bright_red_code(), CaDiCaL::terr.normal_code());
         std::vfprintf(stderr, fmt, ap);
+        std::fprintf(stderr, "\n");
         va_end(ap);
     }
 
