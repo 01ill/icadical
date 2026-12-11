@@ -151,7 +151,7 @@ struct Worker : CaDiCaL::Terminator {
     // returns true terminates by itself this means we don't need to send some
     // kill signal to Cadical but just implement this
     bool terminate() override;
-    void initWorker(Worker * mainWorker) {
+    void initWorker() {
         // proof is wanted
         if (options.proofPath.get() != options.proofPath.def) {
             for (auto & option : options.cadicalOptions) {
@@ -405,6 +405,12 @@ void Worker::work() {
                     CaDiCaL::tout.magenta_code(), solveDelta, percent,
                     passedTime, cubeTime, CaDiCaL::tout.normal_code());
             }
+            for (auto it = currentAssumptions.begin();
+                 it < currentAssumptions.end(); ++it) {
+                std::printf("%d ", *it);
+            }
+            msg(0, "");
+
             satFound.store(true);
             satCubes.fetch_add(1);
             solver->conclude();
@@ -820,8 +826,8 @@ int main(int argc, char ** argv) {
     }
 
     // settings for lidrup proof (dont write it in binary)
-    options.cadicalOptions.emplace_back("--lidrup=1");
-    options.cadicalOptions.emplace_back("--binary=0");
+    // options.cadicalOptions.emplace_back("--lidrup=1");
+    // options.cadicalOptions.emplace_back("--binary=0");
 
     if (!options.cadicalOptions.empty()) {
         std::printf("c Passing the following settings to CaDiCaL:\n");
@@ -871,7 +877,7 @@ int main(int argc, char ** argv) {
                 options.numWorkers.get());
         for (int i = 0; i < options.numWorkers.get(); i++) {
             workers.emplace_back(new Worker(i));
-            workers[i]->initWorker(mainWorker.get());
+            workers[i]->initWorker();
             int highestVar = mainWorker->solver->vars();
             if (options.freezeCubes.get()) {
                 for (int j = 1; j < highestVar; j++) {

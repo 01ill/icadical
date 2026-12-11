@@ -24,6 +24,7 @@ struct Options {
     iCadicalOption<int> quiet{"quiet",
                               "do not print messages from the workers", 0};
     iCadicalOption<int> verbosity{"verbosity", "sets the verbose level", 0};
+    iCadicalOption<int> checkFormula{"check-formula", "check F joined with the negated cubes (default: only the negated cubes)", 0};
     iCadicalOption<std::string> icnfPath{"<input.icnf>",
                                          "path of the icnf file to check", "stdout"};
     std::vector<iCadicalOption<std::string> *> stringOptions;
@@ -84,6 +85,8 @@ int main(int argc, char ** argv) {
             _verbosity++;
         } else if (arg == "--quiet" || arg == "-q") {
             options.quiet.set(1);
+        } else if (arg == "--check-formular" || arg == "-f") {
+            options.checkFormula.set(1);
         }
         // all options which are unknown are assummed to be passed to
         // cadical
@@ -143,7 +146,9 @@ int main(int argc, char ** argv) {
         return 1;
     }
     // reset to manually add negated cubes
-    solver = new CaDiCaL::Solver;
+    if (!options.checkFormula.get()) {
+        solver = new CaDiCaL::Solver;
+    }
     for (const auto & cube : cubes) {
         for (auto lit : cube) {
             solver->add(-lit);
