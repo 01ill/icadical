@@ -32,7 +32,7 @@ cadical/build/libcadical.a: $(CADICAL_SRC) cadical/build/makefile
 	$(MAKE) -C cadical/build -j8 libcadical.a
 
 cadical:
-	git clone https://github.com/arminbiere/cadical.git
+	git clone https://github.com/01ill/cadical.git
 
 build:
 	mkdir -p $@
