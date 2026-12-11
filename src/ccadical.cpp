@@ -21,6 +21,7 @@ struct Options {
     iCadicalOption<std::string> icnfPath{"<output.icnf>",
                                          "path of the output icnf file", "stdout"};
     iCadicalOption<int> depth{"depth", "specify maximum amount of split variables, i.e. cube length", 10};
+    iCadicalOption<int> lsDepth{"ls-depth", "specify maximum depth of local search", 5};
     iCadicalOption<int> rounds{"rounds", "rounds of local search", 50};
     std::vector<iCadicalOption<std::string> *> stringOptions;
     std::vector<iCadicalOption<int> *> intOptions;
@@ -32,7 +33,7 @@ struct Options {
     Options() {
         stringOptions = {&icnfPath, &cnfPath};
         intOptions = {
-            &verbosity,  &quiet, &depth, &rounds,
+            &verbosity,  &quiet, &depth, &rounds, &lsDepth,
         };
     }
 };
@@ -417,9 +418,6 @@ static int localsearch_test_broken(CaDiCaL::Solver * solver, int depth, int roun
     return 0;
 }
 
-
-
-
 static void localsearch_with_propagate(CaDiCaL::Solver * solver, int depth, int rounds, std::vector<int> &values) {
     std::vector<int> propagates;
     std::vector<int> ls_values;
@@ -471,7 +469,7 @@ static void localsearch_with_propagate(CaDiCaL::Solver * solver, int depth, int 
     values = std::move(ls_values);
 }
 
-static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector<int> &current_cube, std::vector<std::vector<int>> &cubes, int max_cube_depth, int rounds) {
+static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector<int> &current_cube, std::vector<std::vector<int>> &cubes, std::vector<int> lit_candidates, int max_cube_depth, int max_ls_depth, int rounds) {
 
     int depth = static_cast<int>(current_cube.size());
 
@@ -517,37 +515,43 @@ static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector
         propagates[std::abs(lit)] = 1;
     }
 
-    solver->reset_assumptions();
-    for (auto lit : current_cube) {
-        solver->assume(lit);
-    }
-    solver->limit("localsearch", rounds);
-    solver->limit("conflicts", 0);
-    int ls_res = solver->solve();
-    // std::printf("RESULT ROUND at d %d: %d\n", depth, ls_res);
-    // for (int j = 0; j < 10; j++) {
-    //     std::printf("found: %d\n" ,most_flips[j].first);
-    // }
-    if (ls_res == CaDiCaL::Status::SATISFIABLE) {
-        std::printf("SAT AT DEPTH %d AFTER LS\n", depth);
-        return CaDiCaL::Status::SATISFIABLE;
-    }
-    // if UNSAT we stop directly to not spend more work
-    if (ls_res == CaDiCaL::Status::UNSATISFIABLE) {
-        std::printf("UNSAT AT DEPTH %d AFTER LS. GENERATED CUBE: ", depth);
-        for (int i = 0; i < depth; i++) {
-            std::printf("%d ", current_cube[i]);
-        }
-        std::printf("\n");
-        return 0;
-    }
-    std::vector<std::pair<int, int>> most_flips = solver->localsearch_most_flipped_with_counts(100);
-
-
+    // Only run localsearch on the upper levels
     std::vector<int> next_flips;
-    next_flips.reserve(most_flips.size());
-    for (const auto & flip : most_flips) {
-        next_flips.push_back(flip.first);
+    if (lit_candidates.empty() || depth <= max_ls_depth) {
+        solver->reset_assumptions();
+        for (auto lit : current_cube) {
+            solver->assume(lit);
+        }
+        solver->limit("localsearch", rounds);
+        solver->limit("conflicts", 0);
+        int ls_res = solver->solve();
+        // std::printf("RESULT ROUND at d %d: %d\n", depth, ls_res);
+        // for (int j = 0; j < 10; j++) {
+        //     std::printf("found: %d\n" ,most_flips[j].first);
+        // }
+        if (ls_res == CaDiCaL::Status::SATISFIABLE) {
+            std::printf("SAT AT DEPTH %d AFTER LS\n", depth);
+            return CaDiCaL::Status::SATISFIABLE;
+        }
+        // if UNSAT we stop directly to not spend more work
+        if (ls_res == CaDiCaL::Status::UNSATISFIABLE) {
+            cubes.push_back(current_cube);
+            std::printf("UNSAT AT DEPTH %d AFTER LS. GENERATED CUBE: ", depth);
+            for (int i = 0; i < depth; i++) {
+                std::printf("%d ", current_cube[i]);
+            }
+            std::printf("\n");
+            return 0;
+        }
+        std::vector<std::pair<int, int>> most_flips = solver->localsearch_most_flipped_with_counts(100);
+
+        next_flips.reserve(most_flips.size());
+        for (const auto & flip : most_flips) {
+            next_flips.push_back(flip.first);
+        }
+    } else {
+        // if we are deeper just carry on with the previously found flips
+        next_flips = lit_candidates;
     }
 
     int splitter = 0;
@@ -567,13 +571,13 @@ static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector
     }
 
     current_cube.push_back(splitter);
-    if (localsearch_propagate_recursive(solver, current_cube, cubes, max_cube_depth, rounds) == CaDiCaL::Status::SATISFIABLE) {
+    if (localsearch_propagate_recursive(solver, current_cube, cubes, next_flips, max_cube_depth, max_ls_depth, rounds) == CaDiCaL::Status::SATISFIABLE) {
         std::printf("SAT AT DEPTH %d with %d\n", depth, splitter);
         return CaDiCaL::Status::SATISFIABLE;
     }
 
     current_cube.back() = -splitter;
-    if (localsearch_propagate_recursive(solver, current_cube, cubes, max_cube_depth, rounds) == CaDiCaL::Status::SATISFIABLE) {
+    if (localsearch_propagate_recursive(solver, current_cube, cubes, next_flips, max_cube_depth, max_ls_depth, rounds) == CaDiCaL::Status::SATISFIABLE) {
         std::printf("SAT AT DEPTH %d with %d\n", depth, -splitter);
         return CaDiCaL::Status::SATISFIABLE;
     }
@@ -583,7 +587,7 @@ static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector
 }
 
 int main(int argc, char ** argv) {
-    auto * solver = new CaDiCaL::Solver;
+    std::unique_ptr<CaDiCaL::Solver> solver(new CaDiCaL::Solver);
     // solver->set_long_option("--verbose=3");
     solver->set_long_option("--quiet=1");
     std::vector<std::string> args(argv, argv + argc);
@@ -630,6 +634,19 @@ int main(int argc, char ** argv) {
                 return 1;
             }
             options.depth.set(val);
+        } else if (arg == "--ls-depth" ) {
+            if (argc <= ++i) {
+                logger.error("parse error: lsdepth needs a number supplied");
+                return 1;
+            }
+            int val;
+            if (!CaDiCaL::parse_int_str(args[i].c_str(), val)) {
+                logger.error("parse error: ls-depth needs an int argument "
+                             "(supplied: %s)",
+                             args[i].c_str());
+                return 1;
+            }
+            options.lsDepth.set(val);
         } else  if (arg == "--rounds") {
             if (argc <= ++i) {
                 logger.error("parse error: rounds needs a number supplied");
@@ -698,7 +715,7 @@ int main(int argc, char ** argv) {
 
     logger.section(0, "parsing input");
 
-    if (!read_cnf(solver, options.cnfPath.get().c_str(), 1, &logger)) {
+    if (!read_cnf(solver.get(), options.cnfPath.get().c_str(), 1, &logger)) {
         logger.error("couldnt read file %s. stopping!",
                         options.cnfPath.get().c_str());
         return 1;
@@ -725,12 +742,13 @@ int main(int argc, char ** argv) {
     // static_tree(values, cubes);
     // write_icnf(options.cnfPath.get().c_str(), options.icnfPath.get().c_str(),
     //            cubes);
-    localsearch_test_broken(solver, options.depth.get(), options.rounds.get());
+    // localsearch_test_broken(solver, options.depth.get(), options.rounds.get());
     // localsearch_with_propagate(solver, options.depth.get(), options.rounds.get(), values);
     // static_tree(values, cubes);
 
-    // std::vector<int> current_cube;
-    // localsearch_propagate_recursive(solver, current_cube, cubes, options.depth.get(), options.rounds.get());
+    std::vector<int> current_cube;
+    std::vector<int> lit_candidates;
+    localsearch_propagate_recursive(solver.get(), current_cube, cubes, lit_candidates, options.depth.get(), options.lsDepth.get(), options.rounds.get());
 
     // write_icnf(options.cnfPath.get().c_str(), options.icnfPath.get().c_str(), cubes);
 
