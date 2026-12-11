@@ -22,6 +22,7 @@ struct Options {
                                          "path of the output icnf file", "stdout"};
     iCadicalOption<int> depth{"depth", "specify maximum amount of split variables, i.e. cube length", 10};
     iCadicalOption<int> lsDepth{"ls-depth", "specify maximum depth of local search", 5};
+    iCadicalOption<int> cutoffPct{"cutoff-pct", "cutoff branch after xx% variables have already been implied after propagate", 70};
     iCadicalOption<int> rounds{"rounds", "rounds of local search", 50};
     std::vector<iCadicalOption<std::string> *> stringOptions;
     std::vector<iCadicalOption<int> *> intOptions;
@@ -507,6 +508,18 @@ static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector
 
     std::vector<int> implicates;
     solver->implied(implicates);
+    int cutoff_vars = (options.cutoffPct.get() / 100.0f) * static_cast<float>(solver->vars());
+    if (static_cast<int>(implicates.size()) >= cutoff_vars) {
+        cubes.push_back(current_cube);
+        std::printf("assigned enough variables after prop. %zu / %d (pct: %.2f, setting: %.2f, depth: %d). GENERATED CUBE: ", implicates.size(), solver->vars(), static_cast<float>(implicates.size()) / static_cast<float>(solver->vars()), static_cast<float>(options.cutoffPct.get()) / 100.0, depth);
+        for (int i = 0; i < depth; i++) {
+            std::printf("%d ", current_cube[i]);
+        }
+        std::printf("\n");
+        return 0;
+
+    }
+
     // std::sort(implicates.begin(), implicates.end(), [](int a, int b) {
     //     return abs(a) < abs(b);
     // });
@@ -636,7 +649,7 @@ int main(int argc, char ** argv) {
             options.depth.set(val);
         } else if (arg == "--ls-depth" ) {
             if (argc <= ++i) {
-                logger.error("parse error: lsdepth needs a number supplied");
+                logger.error("parse error: ls-depth needs a number supplied");
                 return 1;
             }
             int val;
@@ -647,7 +660,20 @@ int main(int argc, char ** argv) {
                 return 1;
             }
             options.lsDepth.set(val);
-        } else  if (arg == "--rounds") {
+        } else if (arg == "--cutoff-pct" ) {
+            if (argc <= ++i) {
+                logger.error("parse error: cutoff-pct needs a number supplied");
+                return 1;
+            }
+            int val;
+            if (!CaDiCaL::parse_int_str(args[i].c_str(), val)) {
+                logger.error("parse error: cutoff-pct needs an int argument "
+                             "(supplied: %s)",
+                             args[i].c_str());
+                return 1;
+            }
+            options.cutoffPct.set(val);
+        } else if (arg == "--rounds") {
             if (argc <= ++i) {
                 logger.error("parse error: rounds needs a number supplied");
                 return 1;
@@ -750,7 +776,7 @@ int main(int argc, char ** argv) {
     std::vector<int> lit_candidates;
     localsearch_propagate_recursive(solver.get(), current_cube, cubes, lit_candidates, options.depth.get(), options.lsDepth.get(), options.rounds.get());
 
-    // write_icnf(options.cnfPath.get().c_str(), options.icnfPath.get().c_str(), cubes);
+    write_icnf(options.cnfPath.get().c_str(), options.icnfPath.get().c_str(), cubes);
 
     return 0;
 }
