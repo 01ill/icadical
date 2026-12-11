@@ -129,7 +129,7 @@ struct Worker : CaDiCaL::Terminator {
     double endTimeProcess;
     double realTime;
     double realTimeProcess;
-    FILE *proof, *post;
+    FILE *proof{nullptr}, *post{nullptr};
     int *failed, numFailed;
     std::unique_ptr<CaDiCaL::Solver> solver;
     Worker() = delete; // MUST always have an id so forbid default constructor
@@ -139,10 +139,10 @@ struct Worker : CaDiCaL::Terminator {
         // destruct our Worker
         solver->disconnect_terminator();
 
-        if (proof) {
+        if (proof != nullptr) {
             fclose(proof);
         }
-        if (post) {
+        if (post != nullptr) {
             fclose(post);
         }
     }
