@@ -11,7 +11,6 @@ ICNF_PATH="$1"
 CSV_PATH="${2:-results.csv}"
 WORKERS="${3:-8}"
 TIMES="${4:-1}"
-RUN_PATH="$OUT_PATH/RUN_$RUN_ID"
 
 ICADICAL_PATH=./build/icadical
 # CADICAL_PATH=./build/cadical
