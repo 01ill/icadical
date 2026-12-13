@@ -27,7 +27,7 @@ if [ ! -x $ICADICAL_PATH ] ; then
 fi
 
 shopt -s nullglob
-icnf_files=("$DIR"/*.icnf)
+icnf_files=("$ICNF_PATH"/*.icnf)
 if [ ${#icnf_files[@]} -eq 0 ]; then
     echo "no .icnf files in $ICNF_PATH" >&2
     exit 1
