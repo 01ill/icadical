@@ -2,6 +2,7 @@
 #include <string>
 #include <random>
 #include <fstream>
+#include <unordered_map>
 #include <vector>
 #include <cassert>
 #include <algorithm>
@@ -20,10 +21,10 @@ struct Options {
                                           "stdin"};
     iCadicalOption<std::string> icnfPath{"<output.icnf>",
                                          "path of the output icnf file", "stdout"};
-    iCadicalOption<int> depth{"depth", "specify maximum amount of split variables, i.e. cube length", 10};
+    iCadicalOption<int> depth{"depth", "specify maximum amount of split variables, i.e. cube length", 11};
     iCadicalOption<int> lsDepth{"ls-depth", "specify maximum depth of local search", 5};
     iCadicalOption<int> cutoffPct{"cutoff-pct", "cutoff branch after xx% variables have already been implied after propagate", 70};
-    iCadicalOption<int> rounds{"rounds", "rounds of local search", 50};
+    iCadicalOption<int> rounds{"rounds", "rounds of local search", 40};
     std::vector<iCadicalOption<std::string> *> stringOptions;
     std::vector<iCadicalOption<int> *> intOptions;
     // also pass explicitly given options to CaDiCaL
@@ -34,7 +35,7 @@ struct Options {
     Options() {
         stringOptions = {&icnfPath, &cnfPath};
         intOptions = {
-            &verbosity,  &quiet, &depth, &rounds, &lsDepth,
+            &verbosity,  &quiet, &depth, &rounds, &lsDepth, &cutoffPct,
         };
     }
 };
@@ -58,6 +59,38 @@ static void printUsage() {
 
     std::printf("\nall other <options> are passed to CaDiCaL\n");
 }
+
+struct Score {
+    double base;
+    double flips;
+    double broken;
+    double weight;
+
+    Score() {
+        base = 0.1;
+        flips = base;
+        broken = base;
+        weight = base;
+    }
+
+    Score(double base) : base(base), flips(base), broken(base), weight(base) { }
+
+    void set_flip_score(int flips, int max_flips) {
+        this->flips = std::max(base, static_cast<double>(flips) / static_cast<double>(max_flips));
+    };
+
+    void set_broken_score(int broken, int max_broken) {
+        this->broken = std::max(base, static_cast<double>(broken) / static_cast<double>(max_broken));
+    };
+
+    void set_weight_score(int weight, int max_weight) {
+        this->weight = std::max(base, static_cast<double>(weight) / static_cast<double>(max_weight));
+    };
+
+    double score() {
+        return flips * broken * weight;
+    }
+};
 
 // for now a small helper to generate the cubes
 // later on might be helpful for concurrent lookahead/solving
@@ -470,7 +503,7 @@ static void localsearch_with_propagate(CaDiCaL::Solver * solver, int depth, int 
     values = std::move(ls_values);
 }
 
-static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector<int> &current_cube, std::vector<std::vector<int>> &cubes, std::vector<int> lit_candidates, int max_cube_depth, int max_ls_depth, int rounds) {
+static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector<int> &current_cube, std::vector<std::vector<int>> &cubes, const std::vector<int> &lit_candidates, int max_cube_depth, int max_ls_depth, int rounds) {
 
     int depth = static_cast<int>(current_cube.size());
 
@@ -508,7 +541,7 @@ static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector
 
     std::vector<int> implicates;
     solver->implied(implicates);
-    int cutoff_vars = (options.cutoffPct.get() / 100.0f) * static_cast<float>(solver->vars());
+    int cutoff_vars = static_cast<int>((static_cast<float>(options.cutoffPct.get()) / 100.0f) * static_cast<float>(solver->vars()));
     if (static_cast<int>(implicates.size()) >= cutoff_vars) {
         cubes.push_back(current_cube);
         std::printf("assigned enough variables after prop. %zu / %d (pct: %.2f, setting: %.2f, depth: %d). GENERATED CUBE: ", implicates.size(), solver->vars(), static_cast<float>(implicates.size()) / static_cast<float>(solver->vars()), static_cast<float>(options.cutoffPct.get()) / 100.0, depth);
@@ -557,11 +590,39 @@ static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector
             return 0;
         }
         std::vector<std::pair<int, int>> most_flips = solver->localsearch_most_flipped_with_counts(100);
+        std::vector<std::pair<int, int>> most_broken = solver->localsearch_most_broken_with_counts(100);
+        std::vector<std::pair<int, int>> weights = solver->localsearch_weights(100);
 
-        next_flips.reserve(most_flips.size());
-        for (const auto & flip : most_flips) {
-            next_flips.push_back(flip.first);
+        std::unordered_map<int, Score> local_scores;
+        if (!most_flips.empty() && most_flips[0].second > 0) {
+            int max_flip = most_flips[0].second;
+            for (const auto & p : most_flips) {
+                local_scores[std::abs(p.first)].set_flip_score(p.second, max_flip);
+            }
         }
+        // if (!most_broken.empty() && most_broken[0].second > 0) {
+        //     int max_flip = most_broken[0].second;
+        //     for (const auto & p : most_broken) {
+        //         local_scores[std::abs(p.first)].set_broken_score(p.second, max_flip);
+        //     }
+        // }
+        if (!weights.empty() && weights[0].second > 0) {
+            int max_weight = weights[0].second;
+            for (const auto & p : weights) {
+                local_scores[std::abs(p.first)].set_weight_score(p.second, max_weight);
+            }
+        }
+
+
+        next_flips.reserve(local_scores.size());
+        for (const auto & entry : local_scores) {
+            next_flips.push_back(entry.first);
+        }
+        int k = std::min(100, static_cast<int>(next_flips.size()));
+        std::partial_sort(next_flips.begin(), next_flips.begin() + k, next_flips.end(), [&](int a, int b) {
+            return local_scores[a].score() > local_scores[b].score();
+        });
+        next_flips.resize(k);
     } else {
         // if we are deeper just carry on with the previously found flips
         next_flips = lit_candidates;
