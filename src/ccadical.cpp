@@ -6,6 +6,7 @@
 #include <vector>
 #include <cassert>
 #include <algorithm>
+#include <memory>
 
 #include "common.hpp"
 #include "cadical/cadical.hpp"
