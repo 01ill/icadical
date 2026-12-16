@@ -34,4 +34,4 @@ fi
 
 files=$(IFS=,; echo "${cnf_files[*]}")
 
-hyperfine -i --runs "$TIMES" --export-csv "$CSV_PATH" -L file "$files" "$CADICAL_PATH --num-workers $WORKERS \"{file}\""
+hyperfine -i --runs "$TIMES" --export-csv "$CSV_PATH" -L file "$files" "$CADICAL_PATH \"{file}\""
