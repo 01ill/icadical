@@ -53,6 +53,7 @@ struct Options {
     // do not melt unused assumption variables
     iCadicalOption<int> noMelt{"no-melt",
                                "do not melt unused assumption variables", 0};
+    iCadicalOption<int> noUnits{"no-units", "instead of assume() set each cube as unit literals", 0};
     // each job gets assigned an id from [0, numWorkers]
     // each worker only takes jobs with the corresponding id
     iCadicalOption<int> deterministicScheduling{
@@ -70,7 +71,7 @@ struct Options {
 
     iCadicalOption<int> optimization{"optimization", "optimization limits", 0};
     iCadicalOption<int> conflictLimit{
-        "conflict-limit", "limit the number of conflicts in each solver", -1};
+        "conflict-limit", "limit the number of conflicts in each solver", 2000};
     iCadicalOption<int> decisionLimit{
         "decision-limit", "limit the number of decisions in each solver", -1};
 
@@ -117,6 +118,17 @@ struct ClauseCollector : public CaDiCaL::Tracer {
 };
 static ClauseCollector collector{};
 
+struct BaseFormula : public CaDiCaL::ClauseIterator {
+    std::vector<int> clauses;
+    bool clause (const std::vector<int> &clause) override {
+        clauses.insert(clauses.end(), clause.begin(), clause.end());
+        clauses.push_back(0);
+        return true;
+    }
+};
+static BaseFormula base{};
+
+static std::mutex solverMutex;
 struct Worker : CaDiCaL::Terminator {
     const int id;    // für Logging
     int lastJob{-1}; // letzter Job, den der Worker bearbeitet hat -> beim
@@ -132,6 +144,7 @@ struct Worker : CaDiCaL::Terminator {
     FILE *proof{nullptr}, *post{nullptr};
     int *failed, numFailed;
     std::unique_ptr<CaDiCaL::Solver> solver;
+    CaDiCaL::Solver *mainSolver{nullptr};
     Worker() = delete; // MUST always have an id so forbid default constructor
     Worker(const int i) : id(i), solver(new CaDiCaL::Solver) {}
     ~Worker() override {
@@ -151,7 +164,7 @@ struct Worker : CaDiCaL::Terminator {
     // returns true terminates by itself this means we don't need to send some
     // kill signal to Cadical but just implement this
     bool terminate() override;
-    void initWorker() {
+    void initWorker(CaDiCaL::Solver * mainSolver) {
         // proof is wanted
         if (options.proofPath.get() != options.proofPath.def) {
             for (auto & option : options.cadicalOptions) {
@@ -171,11 +184,14 @@ struct Worker : CaDiCaL::Terminator {
                 msg(0, "ERROR OPENING POST");
             }
         }
-
-        // mainWorker->solver->copy(*this->solver);
-        for (int lit : collector.lits) {
-            solver->add(lit);
+        this->mainSolver = mainSolver;
+        {
+            std::lock_guard<std::mutex> solverGuard(solverMutex);
+            mainSolver->copy(*this->solver);
         }
+        // for (int lit : collector.lits) {
+        //     solver->add(lit);
+        // }
 
         this->solver->connect_terminator(this);
         this->msg(1, "worker initialized");
@@ -241,6 +257,7 @@ static std::atomic<int> satCubes(0);
 static std::atomic<int> unsatCubes(0);
 static std::atomic<int> inconclusiveCubes(0);
 static std::atomic<int> solvedCubes(0);
+static std::atomic<int> clonedCubes(0);
 
 static std::atomic<bool> satFound(false);
 static std::atomic<int> queue(0);
@@ -363,15 +380,23 @@ void Worker::work() {
         // reverse the assumptions
         // looks like it is faster, but ... why?
         if (options.noReverse.get()) {
-            for (auto it = currentAssumptions.begin();
-                 it < currentAssumptions.end(); ++it) {
-                solver->assume(*it);
+            for (auto it = currentAssumptions.begin(); it < currentAssumptions.end(); ++it) {
+                if (!options.noUnits.get()) {
+                    solver->add(*it);
+                    solver->add(0);
+                } else {
+                    solver->assume(*it);
+                }
                 msg(2, "assume %d", *it);
             }
         } else {
-            for (auto it = currentAssumptions.rbegin();
-                 it < currentAssumptions.rend(); ++it) {
-                solver->assume(*it);
+            for (auto it = currentAssumptions.rbegin(); it < currentAssumptions.rend(); ++it) {
+                if (!options.noUnits.get()) {
+                    solver->add(*it);
+                    solver->add(0);
+                } else {
+                    solver->assume(*it);
+                }
                 msg(2, "assume %d", *it);
             }
         }
@@ -381,9 +406,36 @@ void Worker::work() {
         if (options.decisionLimit.get()) {
             solver->limit("decisions", options.decisionLimit.get());
         }
-
         double solveStart = CaDiCaL::absolute_real_time();
         result = solver->solve();
+        if (result == CaDiCaL::Status::UNKNOWN && !terminate() && (options.conflictLimit.get() > 0 || options.decisionLimit.get() > 0)) {
+            // start cloning
+            msg(0,
+                "%sCUBE %d SIMPLIFY%s after %d conflicts%s",
+                CaDiCaL::tout.bright_yellow_code(), jobId,
+                CaDiCaL::tout.magenta_code(), options.conflictLimit.get(),CaDiCaL::tout.normal_code());
+            clonedCubes.fetch_add(1);
+            // std::unique_ptr<CaDiCaL::Solver> cloned(new CaDiCaL::Solver);
+            // solver->copy(*cloned);
+            // solver = std::move(cloned);
+            if (options.noUnits.get()) {
+                if (options.noReverse.get()) {
+                    for (auto it = currentAssumptions.begin(); it < currentAssumptions.end(); ++it) {
+                        solver->assume(*it);
+                        msg(2, "assume %d", *it);
+                    }
+                } else {
+                    for (auto it = currentAssumptions.rbegin(); it < currentAssumptions.rend(); ++it) {
+                        solver->assume(*it);
+                        msg(2, "assume %d", *it);
+                    }
+                }
+            }
+            solver->simplify(1);
+            solver->limit("conflicts", -1);
+            solver->limit("decisions", -1);
+            result = solver->solve();
+        }
         double solveDelta = CaDiCaL::absolute_real_time() - solveStart;
         cubeTimes[jobId] = solveDelta;
         lastJob = jobId;
@@ -392,6 +444,7 @@ void Worker::work() {
         int percent = (jobId * 100) / numCubes; // !numCubes guarded in main()
         double passedTime = CaDiCaL::absolute_real_time() - startTime;
         double cubeTime = !jobId ? solveDelta : (passedTime * 10) / jobId;
+
         if (result != CaDiCaL::Status::UNKNOWN) {
             solvedCubes.fetch_add(1);
         }
@@ -516,9 +569,14 @@ void Worker::work() {
         // so we have to copy it
         // redundant (i.e. learned cf) clauses get
         // accounts for basically all of our runtime besides solving
-        if (!options.noFlush.get()) {
+        if (!options.noFlush.get() || !options.noUnits.get()) {
             std::unique_ptr<CaDiCaL::Solver> newSolver(new CaDiCaL::Solver);
-            solver->copy(*newSolver);
+            if (!options.noUnits.get()) {
+                std::lock_guard<std::mutex> solverGuard(solverMutex);
+                mainSolver->copy(*newSolver);
+            } else {
+                solver->copy(*newSolver);
+            }
             solver = std::move(newSolver);
             // we've thrown away the terminator so get it back
             solver->connect_terminator(this);
@@ -611,6 +669,8 @@ int main(int argc, char ** argv) {
             options.progressBar.set(1);
         } else if (arg == "--no-flush") {
             options.noFlush.set(1);
+        } else if (arg == "--no-units") {
+            options.noUnits.set(1);
         } else if (arg == "--no-reverse") {
             options.noReverse.set(1);
         } else if (arg == "--no-assumptions") {
@@ -853,7 +913,8 @@ int main(int argc, char ** argv) {
         mainWorker->solver->optimize(options.optimization.get());
     }
 
-    // mainWorker.solver->simplify();
+    mainWorker->solver->simplify(1);
+    // mainWorker->solver->traverse_clauses(base);
 
     if (!numCubes) {
         std::printf("c no cubes could be parsed. continuing to solve with a "
@@ -877,7 +938,7 @@ int main(int argc, char ** argv) {
                 options.numWorkers.get());
         for (int i = 0; i < options.numWorkers.get(); i++) {
             workers.emplace_back(new Worker(i));
-            workers[i]->initWorker();
+            workers[i]->initWorker(mainWorker->solver.get());
             int highestVar = mainWorker->solver->vars();
             if (options.freezeCubes.get()) {
                 for (int j = 1; j < highestVar; j++) {

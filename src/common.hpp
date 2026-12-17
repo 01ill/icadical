@@ -17,6 +17,10 @@ template <typename OptionType> struct iCadicalOption {
         : name(name), description(description), def(def), val(def) {}
     void set(OptionType value) { val = std::move(value); }
     OptionType & get() { return val; }
+
+    bool changed() {
+        return def != val;
+    }
 };
 
 struct Logger {
