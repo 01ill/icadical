@@ -22,10 +22,10 @@ struct Options {
                                           "stdin"};
     iCadicalOption<std::string> icnfPath{"<output.icnf>",
                                          "path of the output icnf file", "stdout"};
-    iCadicalOption<int> depth{"depth", "specify maximum amount of split variables, i.e. cube length", 11};
-    iCadicalOption<int> lsDepth{"ls-depth", "specify maximum depth of local search", 5};
+    iCadicalOption<int> depth{"depth", "specify maximum amount of split variables, i.e. cube length", 10};
+    iCadicalOption<int> lsDepth{"ls-depth", "specify maximum depth of local search", 3};
     iCadicalOption<int> cutoffPct{"cutoff-pct", "cutoff branch after xx% variables have already been implied after propagate", 70};
-    iCadicalOption<int> rounds{"rounds", "rounds of local search", 40};
+    iCadicalOption<int> rounds{"rounds", "rounds of local search", 50};
     std::vector<iCadicalOption<std::string> *> stringOptions;
     std::vector<iCadicalOption<int> *> intOptions;
     // also pass explicitly given options to CaDiCaL
@@ -84,8 +84,8 @@ struct Score {
         this->broken = std::max(base, static_cast<double>(broken) / static_cast<double>(max_broken));
     };
 
-    void set_weight_score(int weight, int max_weight) {
-        this->weight = std::max(base, static_cast<double>(weight) / static_cast<double>(max_weight));
+    void set_weight_score(double weight, double max_weight) {
+        this->weight = std::max(base, weight / max_weight);
     };
 
     double score() {
@@ -388,7 +388,7 @@ static int localsearch_test_weights(CaDiCaL::Solver * solver, int depth, int rou
     solver->limit("conflicts", 0);
     int res = solver->solve();
     std::printf("RESULT ROUND 1: %d\n", res);
-    std::vector<std::pair<int, int>> most_flips = solver->localsearch_weights(depth);
+    std::vector<std::pair<int, double>> most_flips = solver->localsearch_weights(depth);
     for (auto flip : most_flips) {
         std::printf("var: %d, count: %d\n", flip.first, flip.second);
     }
@@ -440,9 +440,9 @@ static int localsearch_test_broken(CaDiCaL::Solver * solver, int depth, int roun
     solver->assume(most_flips[0].first);
     res = solver->solve();
     std::printf("RESULT ROUND 2: %d\n", res);
-    most_flips = solver->localsearch_weights(depth);
-    for (auto flip : most_flips) {
-        std::printf("var: %d, count: %d\n", flip.first, flip.second);
+    std::vector<std::pair<int, double>> weights = solver->localsearch_weights(depth);
+    for (auto flip : weights) {
+        std::printf("var: %d, count: %f\n", flip.first, flip.second);
     }
     // std::vector<std::pair<int, int>> broken = solver->localsearch_most_broken_with_counts(depth);
     // for (auto flip : broken) {
@@ -509,12 +509,35 @@ static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector
     int depth = static_cast<int>(current_cube.size());
 
     // in beginning always find the implied variables (or check if we need to stop)
+    // solver->reset_assumptions();
+    // for (auto lit : current_cube) {
+    //     solver->assume(lit);
+    // }
+    // solver->limit("localsearch", 0);
+    // solver->limit("conflicts", 100);
+    // int prop_res = solver->solve();
+
+    // if (prop_res == CaDiCaL::Status::SATISFIABLE) {
+    //     std::printf("SAT AT DEPTH %d AFTER SOLVE\n", depth);
+    //     return CaDiCaL::Status::SATISFIABLE;
+    // }
+    // // if UNSAT we stop directly to not spend more work
+    // if (prop_res == CaDiCaL::Status::UNSATISFIABLE) {
+    //     cubes.push_back(current_cube);
+    //     std::printf("UNSAT AT DEPTH %d AFTER SOLVE. GENERATED CUBE: ", depth);
+    //     for (int i = 0; i < depth; i++) {
+    //         std::printf("%d ", current_cube[i]);
+    //     }
+    //     std::printf("\n");
+    //     return 0;
+    // }
+
+    std::vector<int> implicates;
     solver->reset_assumptions();
     for (auto lit : current_cube) {
         solver->assume(lit);
     }
     int prop_res = solver->propagate();
-
     if (prop_res == CaDiCaL::Status::SATISFIABLE) {
         std::printf("SAT AT DEPTH %d AFTER PROP\n", depth);
         return CaDiCaL::Status::SATISFIABLE;
@@ -540,12 +563,11 @@ static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector
         return 0;
     }
 
-    std::vector<int> implicates;
     solver->implied(implicates);
-    int cutoff_vars = static_cast<int>((static_cast<float>(options.cutoffPct.get()) / 100.0f) * static_cast<float>(solver->vars()));
+    int cutoff_vars = static_cast<int>((static_cast<float>(options.cutoffPct.get()) / 100.0f) * static_cast<float>(solver->active()));
     if (static_cast<int>(implicates.size()) >= cutoff_vars) {
         cubes.push_back(current_cube);
-        std::printf("assigned enough variables after prop. %zu / %d (pct: %.2f, setting: %.2f, depth: %d). GENERATED CUBE: ", implicates.size(), solver->vars(), static_cast<float>(implicates.size()) / static_cast<float>(solver->vars()), static_cast<float>(options.cutoffPct.get()) / 100.0, depth);
+        std::printf("assigned enough variables after prop. %zu / %d (pct: %.2f, setting: %.2f, depth: %d). GENERATED CUBE: ", implicates.size(), solver->active(), static_cast<float>(implicates.size()) / static_cast<float>(solver->active()), static_cast<float>(options.cutoffPct.get()) / 100.0, depth);
         for (int i = 0; i < depth; i++) {
             std::printf("%d ", current_cube[i]);
         }
@@ -564,7 +586,7 @@ static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector
 
     // Only run localsearch on the upper levels
     std::vector<int> next_flips;
-    if (lit_candidates.empty() || depth <= max_ls_depth) {
+    if (lit_candidates.empty() || depth < max_ls_depth) {
         solver->reset_assumptions();
         for (auto lit : current_cube) {
             solver->assume(lit);
@@ -590,30 +612,29 @@ static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector
             std::printf("\n");
             return 0;
         }
-        std::vector<std::pair<int, int>> most_flips = solver->localsearch_most_flipped_with_counts(100);
-        std::vector<std::pair<int, int>> most_broken = solver->localsearch_most_broken_with_counts(100);
-        std::vector<std::pair<int, int>> weights = solver->localsearch_weights(100);
 
         std::unordered_map<int, Score> local_scores;
+        std::vector<std::pair<int, int>> most_flips = solver->localsearch_most_flipped_with_counts(100);
         if (!most_flips.empty() && most_flips[0].second > 0) {
             int max_flip = most_flips[0].second;
             for (const auto & p : most_flips) {
                 local_scores[std::abs(p.first)].set_flip_score(p.second, max_flip);
             }
         }
+        // std::vector<std::pair<int, int>> most_broken = solver->localsearch_most_broken_with_counts(100);
         // if (!most_broken.empty() && most_broken[0].second > 0) {
-        //     int max_flip = most_broken[0].second;
+        //     int max_broken = most_broken[0].second;
         //     for (const auto & p : most_broken) {
-        //         local_scores[std::abs(p.first)].set_broken_score(p.second, max_flip);
+        //         local_scores[std::abs(p.first)].set_broken_score(p.second, max_broken);
         //     }
         // }
-        if (!weights.empty() && weights[0].second > 0) {
-            int max_weight = weights[0].second;
-            for (const auto & p : weights) {
-                local_scores[std::abs(p.first)].set_weight_score(p.second, max_weight);
-            }
-        }
-
+        // std::vector<std::pair<int, double>> weights = solver->localsearch_weights(100);
+        // if (!weights.empty() && weights[0].second > 0) {
+        //     double max_weight = weights[0].second;
+        //     for (const auto & p : weights) {
+        //         local_scores[std::abs(p.first)].set_weight_score(p.second, max_weight);
+        //     }
+        // }
 
         next_flips.reserve(local_scores.size());
         for (const auto & entry : local_scores) {
@@ -665,6 +686,8 @@ int main(int argc, char ** argv) {
     std::unique_ptr<CaDiCaL::Solver> solver(new CaDiCaL::Solver);
     // solver->set_long_option("--verbose=3");
     solver->set_long_option("--quiet=1");
+    // solver->set("walkmineffinit", 1e7);
+    solver->configure("plain");
     std::vector<std::string> args(argv, argv + argc);
     std::vector<std::string> positionalPaths;
     int _verbosity = 0;
@@ -836,9 +859,10 @@ int main(int argc, char ** argv) {
 
     std::vector<int> current_cube;
     std::vector<int> lit_candidates;
+    // solver->simplify();
     localsearch_propagate_recursive(solver.get(), current_cube, cubes, lit_candidates, options.depth.get(), options.lsDepth.get(), options.rounds.get());
 
     write_icnf(options.cnfPath.get().c_str(), options.icnfPath.get().c_str(), cubes);
-
+    std::printf("generated cubes %d\n", static_cast<int>(cubes.size()));
     return 0;
 }
