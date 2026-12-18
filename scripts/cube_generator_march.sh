@@ -31,7 +31,7 @@ process_cnf() {
     _icnf="$OUT_DIR/$(basename "$_cnf" ".cnf").icnf"
     _tmp="${_icnf}.cubes.temp"
     echo "$_cnf -> $_icnf"
-    march_cu "$_cnf" -o "$_tmp" -cnf "$@" || { rm -f "$_tmp"; return 1; }
+    march_cu "$_cnf" -o "$_tmp" $@ || { rm -f "$_tmp"; return 1; }
     sed -e 's,^p cnf.*,p inccnf,' "$_cnf" > "$_icnf"
     cat "$_tmp" >> "$_icnf"
     rm -f "$_tmp"
