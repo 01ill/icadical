@@ -219,7 +219,7 @@ void Worker::msg(int level, const char * fmt, ...) const {
     }
     va_list ap;
     va_start(ap, fmt);
-    logger.vmsg(this->id, level, fmt, ap);
+    logger.vmsg(this->id, level, false, true, fmt, ap);
     va_end(ap);
 }
 
@@ -431,7 +431,7 @@ void Worker::work() {
                     }
                 }
             }
-            solver->simplify(1);
+            solver->simplify();
             solver->limit("conflicts", -1);
             solver->limit("decisions", -1);
             result = solver->solve();
@@ -837,6 +837,7 @@ int main(int argc, char ** argv) {
     }
 
     options.verbosity.set(_verbosity);
+    logger.verbosity = _verbosity;
 
     if (positionalPaths.size() > 2) {
         logger.error(
@@ -871,17 +872,16 @@ int main(int argc, char ** argv) {
     logger.section(0, "banner", false);
 
     mainWorker->solver->build(stdout);
-    logger.section(0, "parsed arguments", false);
-    std::printf("c Using the following settings:\n");
+    logger.section(0, "parsed arguments", true);
+    logger.msg(0, "sing the following settings:");
     for (auto option : options.intOptions) {
         if (option->get() != option->def) {
-            std::printf("c  %-25s = %d\n", option->name, option->get());
+            logger.msg(0, "%-25s = %d", option->name, option->get());
         }
     }
     for (auto option : options.stringOptions) {
         if (option->get() != option->def) {
-            std::printf("c  %-25s = %s\n", option->name,
-                        option->get().c_str());
+            logger.msg(0, "%-25s = %s", option->name, option->get().c_str());
         }
     }
 
@@ -890,10 +890,10 @@ int main(int argc, char ** argv) {
     // options.cadicalOptions.emplace_back("--binary=0");
 
     if (!options.cadicalOptions.empty()) {
-        std::printf("c Passing the following settings to CaDiCaL:\n");
+        logger.msg(0, "passing the following settings to CaDiCaL:");
         for (auto & option : options.cadicalOptions) {
             mainWorker->solver->set_long_option(option.c_str());
-            std::printf("c  %s\n", option.c_str());
+            logger.msg(0, "%s", option.c_str());
         }
     }
     mainWorker->solver->connect_proof_tracer(&collector, false);
@@ -917,8 +917,7 @@ int main(int argc, char ** argv) {
     // mainWorker->solver->traverse_clauses(base);
 
     if (!numCubes) {
-        std::printf("c no cubes could be parsed. continuing to solve with a "
-                    "single worker\n");
+        logger.msg(0, "no cubes could be parsed. continuing to solve with a single worker");
         options.numWorkers.set(0);
         mainWorker->result = mainWorker->solver->solve();
         result = mainWorker->result;
@@ -1016,11 +1015,11 @@ int main(int argc, char ** argv) {
     } else {
         fputs("s UNKNOWN\n", resultsFile);
     }
-    std::printf("c\n");
+    logger.msg(0, "");
 
     winningWorker->solver->statistics();
 
-    logger.section(0, "resources");
+    logger.section(0, "resources", false);
     logger.msg(0, "total process time since initialization: %.2f\tseconds",
                 CaDiCaL::absolute_process_time() - totalStartTimeProcess);
     logger.msg(0, "total real time since initialization: %.2f\tseconds",

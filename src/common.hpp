@@ -27,25 +27,49 @@ struct Logger {
     int verbosity = 0;
     std::mutex mutex;
 
-    void vmsg(int worker_id, int level, const char * fmt, va_list ap) {
+    void vmsg(int worker_id, int level, bool no_c, bool newline, const char * fmt, va_list ap) {
         if (verbosity < level) return;
         const std::lock_guard<std::mutex> msg_lock(mutex);
         if (worker_id >= 0) {
-            std::printf("c %d ", worker_id);
+            if (no_c) {
+                std::printf("%d ", worker_id);
+            } else {
+                std::printf("c %d ", worker_id);
+            }
         } else {
-            std::printf("c ");
+            if (!no_c) {
+                std::printf("c ");
+            }
         }
         std::vprintf(fmt, ap);
-        std::printf("\n");
+        if (newline) {
+            std::printf("\n");
+        }
     }
 
     __attribute__((format(printf, 3, 4)))
     void msg(const int level, const char * fmt, ...) {
         va_list ap;
         va_start(ap, fmt);
-        vmsg(-1, level, fmt, ap);
+        vmsg(-1, level, false, true, fmt, ap);
         va_end(ap);
     }
+    __attribute__((format(printf, 3, 4)))
+    void msg_plain(const int level, const char * fmt, ...) {
+        va_list ap;
+        va_start(ap, fmt);
+        vmsg(-1, level, true, false, fmt, ap);
+        va_end(ap);
+    }
+
+    __attribute__((format(printf, 3, 4)))
+    void msg_nonl(const int level, const char * fmt, ...) {
+        va_list ap;
+        va_start(ap, fmt);
+        vmsg(-1, level, false, false, fmt, ap);
+        va_end(ap);
+    }
+
 
     __attribute__((format(printf, 2, 3)))
     void error(const char * fmt, ...) {

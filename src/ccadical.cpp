@@ -123,7 +123,7 @@ struct DecisionTree {
 
     void print_tree() {
         for (int i = 0; i < static_cast<int>(this->nodes.size()); i++) {
-            std::printf("node %d: lit: %d, parent: %d, left: %d, right: %d\n", i, this->nodes[i].lit, this->nodes[i].parent, this->nodes[i].left, this->nodes[i].right);
+            logger.msg(1, "node %d: lit: %d, parent: %d, left: %d, right: %d", i, this->nodes[i].lit, this->nodes[i].parent, this->nodes[i].left, this->nodes[i].right);
         }
     }
 };
@@ -143,8 +143,8 @@ static int build_decision_tree_dynamic(CaDiCaL::Solver * solver, std::vector<std
     while (true) {
         TreeNode parent_node = dt.nodes[node_idx];
         if (backtrack) {
-            std::printf("backtrack at depth %d\n", depth);
-            std::printf("node: lit: %d, parent: %d, left: %d, right: %d\n", parent_node.lit, parent_node.parent, parent_node.left, parent_node.right);
+            logger.msg(1, "backtrack at depth %d", depth);
+            logger.msg(1, "node: lit: %d, parent: %d, left: %d, right: %d", parent_node.lit, parent_node.parent, parent_node.left, parent_node.right);
 
             // we've hit a stop so we must reset all assumptions
             // (cadical provides no granular control over assumptions)
@@ -156,8 +156,8 @@ static int build_decision_tree_dynamic(CaDiCaL::Solver * solver, std::vector<std
 
             } while (dt.nodes[node_idx].right != -1 && node_idx != 0);
             parent_node = dt.nodes[node_idx];
-            std::printf("backtrack finished at depth %d. backtracked to:\n", depth);
-            std::printf("node: lit: %d, parent: %d, left: %d, right: %d\n", parent_node.lit, parent_node.parent, parent_node.left, parent_node.right);
+            logger.msg(1, "backtrack finished at depth %d. backtracked to:", depth);
+            logger.msg(1, "node: lit: %d, parent: %d, left: %d, right: %d", parent_node.lit, parent_node.parent, parent_node.left, parent_node.right);
             backtrack = false;
 
             if (node_idx == 0 && parent_node.right != -1 && parent_node.left != -1) {
@@ -168,14 +168,14 @@ static int build_decision_tree_dynamic(CaDiCaL::Solver * solver, std::vector<std
         // reached max depth: set cutoff leaf and backtrack
         // max_depth "=" levels, i.e. stops after depth -1
         if (depth >= max_depth) {
-            std::printf("reached max depth %d. GENERATED CUBE: ", depth);
+            logger.msg_nonl(1, "reached max depth %d. GENERATED CUBE: ", depth);
             assumptions.clear();
             for (int i = 0; i < depth; i++) {
-                std::printf("%d ", chain[i]);
+                logger.msg_plain(1, "%d ", chain[i]);
                 assumptions.push_back(chain[i]);
             }
             cubes.push_back(assumptions);
-            std::printf("\n");
+            logger.msg(1, "");
             backtrack = true;
             continue;
         }
@@ -183,7 +183,7 @@ static int build_decision_tree_dynamic(CaDiCaL::Solver * solver, std::vector<std
         // we dont have any child nodes so create new ones and
         if (parent_node.left == -1) {
             int splitter = solver->lookahead();
-            std::printf("lookahead: %d\n", splitter);
+            logger.msg(1, "lookahead: %d", splitter);
 
             // splitter solved the formula: might be SAT, UNSAT or inconclusive when empty formula
             // if SAT we can end it all
@@ -212,7 +212,7 @@ static int build_decision_tree_dynamic(CaDiCaL::Solver * solver, std::vector<std
                 solver->assume(chain[i]);
             }
             solver->assume(splitter);
-            std::printf("assuming %d at depth %d\n", splitter, depth);
+            logger.msg(1, "assuming %d at depth %d", splitter, depth);
             chain[depth] = splitter;
         } else if (parent_node.right == -1) {
             int value = dt.nodes[parent_node.left].lit;
@@ -227,12 +227,12 @@ static int build_decision_tree_dynamic(CaDiCaL::Solver * solver, std::vector<std
                 solver->assume(chain[i]);
             }
             solver->assume(-value);
-            std::printf("assuming %d at depth %d\n", -value, depth);
+            logger.msg(1, "assuming %d at depth %d", -value, depth);
             chain[depth] = -value;
         }
         depth++;
     }
-    std::printf("finished building decision tree\n");
+    logger.msg(1, "finished building decision tree");
     dt.print_tree();
     return 0;
 }
@@ -275,8 +275,8 @@ static int static_tree(const std::vector<int> & values, std::vector<std::vector<
     while (true) {
         TreeNode parent_node = dt.nodes[node_idx];
         if (backtrack) {
-            std::printf("backtrack at depth %d\n", current_depth);
-            std::printf("node: lit: %d, parent: %d, left: %d, right: %d\n",
+            logger.msg(1, "backtrack at depth %d", current_depth);
+            logger.msg(1, "node: lit: %d, parent: %d, left: %d, right: %d",
                         parent_node.lit, parent_node.parent, parent_node.left,
                         parent_node.right);
 
@@ -288,9 +288,9 @@ static int static_tree(const std::vector<int> & values, std::vector<std::vector<
 
             } while (dt.nodes[node_idx].right != -1 && node_idx != 0);
             parent_node = dt.nodes[node_idx];
-            std::printf("backtrack finished at depth %d. backtracked to:\n",
+            logger.msg(1, "backtrack finished at depth %d. backtracked to:",
                         current_depth);
-            std::printf("node: lit: %d, parent: %d, left: %d, right: %d\n",
+            logger.msg(1, "node: lit: %d, parent: %d, left: %d, right: %d",
                         parent_node.lit, parent_node.parent, parent_node.left,
                         parent_node.right);
             backtrack = false;
@@ -304,15 +304,15 @@ static int static_tree(const std::vector<int> & values, std::vector<std::vector<
         // reached max depth: set cutoff leaf and backtrack
         // max_depth "=" levels, i.e. stops after depth -1
         if (current_depth >= depth) {
-            std::printf("reached max depth %d. GENERATED CUBE: ",
+            logger.msg_nonl(1, "reached max depth %d. GENERATED CUBE: ",
                         current_depth);
             assumptions.clear();
             for (int i = 0; i < current_depth; i++) {
-                std::printf("%d ", chain[i]);
+                logger.msg_plain(1, "%d ", chain[i]);
                 assumptions.push_back(chain[i]);
             }
             cubes.push_back(assumptions);
-            std::printf("\n");
+            logger.msg(1, "");
             backtrack = true;
             continue;
         }
@@ -320,7 +320,7 @@ static int static_tree(const std::vector<int> & values, std::vector<std::vector<
         // we dont have any child nodes so create new ones and
         if (parent_node.left == -1) {
             int splitter = values[current_depth];
-            std::printf("lookahead: %d\n", splitter);
+            logger.msg(1, "lookahead: %d", splitter);
 
             TreeNode left = TreeNode();
             left.parent = node_idx;
@@ -329,7 +329,7 @@ static int static_tree(const std::vector<int> & values, std::vector<std::vector<
             dt.nodes[node_idx].left = static_cast<int>(dt.nodes.size() - 1);
             node_idx = static_cast<int>(dt.nodes.size() - 1);
             chain[current_depth] = splitter;
-            std::printf("assuming %d at depth %d\n", splitter, current_depth);
+            logger.msg(1, "assuming %d at depth %d", splitter, current_depth);
         } else if (parent_node.right == -1) {
             int value = dt.nodes[parent_node.left].lit;
             TreeNode right = TreeNode();
@@ -339,11 +339,11 @@ static int static_tree(const std::vector<int> & values, std::vector<std::vector<
             dt.nodes[node_idx].right = static_cast<int>(dt.nodes.size() - 1);
             node_idx = static_cast<int>(dt.nodes.size() - 1);
             chain[current_depth] = -value;
-            std::printf("assuming %d at depth %d\n", -value, current_depth);
+            logger.msg(1, "assuming %d at depth %d", -value, current_depth);
         }
         current_depth++;
     }
-    std::printf("finished building decision tree\n");
+    logger.msg(1, "finished building decision tree");
     dt.print_tree();
     return 0;
 }
@@ -539,27 +539,27 @@ static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector
     }
     int prop_res = solver->propagate();
     if (prop_res == CaDiCaL::Status::SATISFIABLE) {
-        std::printf("SAT AT DEPTH %d AFTER PROP\n", depth);
+        logger.msg(1,"SAT AT DEPTH %d AFTER PROP", depth);
         return CaDiCaL::Status::SATISFIABLE;
     }
     // if UNSAT we stop directly to not spend more work
     if (prop_res == CaDiCaL::Status::UNSATISFIABLE) {
         cubes.push_back(current_cube);
-        std::printf("UNSAT AT DEPTH %d AFTER PROP. GENERATED CUBE: ", depth);
+        logger.msg_nonl(1, "UNSAT AT DEPTH %d AFTER PROP. GENERATED CUBE: ", depth);
         for (int i = 0; i < depth; i++) {
-            std::printf("%d ", current_cube[i]);
+            logger.msg_plain(1, "%d ", current_cube[i]);
         }
-        std::printf("\n");
+        logger.msg(1, "");
         return 0;
     }
 
     if (depth >= max_cube_depth) {
         cubes.push_back(current_cube);
-        std::printf("reached max depth %d. GENERATED CUBE: ", depth);
+        logger.msg_nonl(1, "reached max depth %d. GENERATED CUBE: ", depth);
         for (int i = 0; i < depth; i++) {
-            std::printf("%d ", current_cube[i]);
+            logger.msg_plain(1, "%d ", current_cube[i]);
         }
-        std::printf("\n");
+        logger.msg(1, "");
         return 0;
     }
 
@@ -567,11 +567,11 @@ static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector
     int cutoff_vars = static_cast<int>((static_cast<float>(options.cutoffPct.get()) / 100.0f) * static_cast<float>(solver->active()));
     if (static_cast<int>(implicates.size()) >= cutoff_vars) {
         cubes.push_back(current_cube);
-        std::printf("assigned enough variables after prop. %zu / %d (pct: %.2f, setting: %.2f, depth: %d). GENERATED CUBE: ", implicates.size(), solver->active(), static_cast<float>(implicates.size()) / static_cast<float>(solver->active()), static_cast<float>(options.cutoffPct.get()) / 100.0, depth);
+        logger.msg_nonl(1, "assigned enough variables after prop. %zu / %d (pct: %.2f, setting: %.2f, depth: %d). GENERATED CUBE: ", implicates.size(), solver->active(), static_cast<float>(implicates.size()) / static_cast<float>(solver->active()), static_cast<float>(options.cutoffPct.get()) / 100.0, depth);
         for (int i = 0; i < depth; i++) {
-            std::printf("%d ", current_cube[i]);
+            logger.msg_plain(1, "%d ", current_cube[i]);
         }
-        std::printf("\n");
+        logger.msg(1, "");
         return 0;
 
     }
@@ -594,22 +594,22 @@ static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector
         solver->limit("localsearch", rounds);
         solver->limit("conflicts", 0);
         int ls_res = solver->solve();
-        // std::printf("RESULT ROUND at d %d: %d\n", depth, ls_res);
+        // logger.msg(1, "RESULT ROUND at d %d: %d", depth, ls_res);
         // for (int j = 0; j < 10; j++) {
-        //     std::printf("found: %d\n" ,most_flips[j].first);
+        //     logger.msg(1, "found: %d" ,most_flips[j].first);
         // }
         if (ls_res == CaDiCaL::Status::SATISFIABLE) {
-            std::printf("SAT AT DEPTH %d AFTER LS\n", depth);
+            logger.msg(1, "SAT AT DEPTH %d AFTER LS", depth);
             return CaDiCaL::Status::SATISFIABLE;
         }
         // if UNSAT we stop directly to not spend more work
         if (ls_res == CaDiCaL::Status::UNSATISFIABLE) {
             cubes.push_back(current_cube);
-            std::printf("UNSAT AT DEPTH %d AFTER LS. GENERATED CUBE: ", depth);
+            logger.msg_nonl(1, "UNSAT AT DEPTH %d AFTER LS. GENERATED CUBE: ", depth);
             for (int i = 0; i < depth; i++) {
-                std::printf("%d ", current_cube[i]);
+                logger.msg_plain(1, "%d ", current_cube[i]);
             }
-            std::printf("\n");
+            logger.msg(1, "");
             return 0;
         }
 
@@ -659,22 +659,22 @@ static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector
     }
 
     if (!splitter) {
-        std::printf("NO SPLITTER FOUND AT DEPTH %d\n", depth);
+        logger.msg(1, "NO SPLITTER FOUND AT DEPTH %d", depth);
         cubes.push_back(current_cube);
         return 0;
     } else {
-        std::printf("SPLITTER %d FOUND AT DEPTH %d\n", splitter, depth);
+        logger.msg(1, "SPLITTER %d FOUND AT DEPTH %d", splitter, depth);
     }
 
     current_cube.push_back(splitter);
     if (localsearch_propagate_recursive(solver, current_cube, cubes, next_flips, max_cube_depth, max_ls_depth, rounds) == CaDiCaL::Status::SATISFIABLE) {
-        std::printf("SAT AT DEPTH %d with %d\n", depth, splitter);
+        logger.msg(1, "SAT AT DEPTH %d with %d", depth, splitter);
         return CaDiCaL::Status::SATISFIABLE;
     }
 
     current_cube.back() = -splitter;
     if (localsearch_propagate_recursive(solver, current_cube, cubes, next_flips, max_cube_depth, max_ls_depth, rounds) == CaDiCaL::Status::SATISFIABLE) {
-        std::printf("SAT AT DEPTH %d with %d\n", depth, -splitter);
+        logger.msg(1, "SAT AT DEPTH %d with %d", depth, -splitter);
         return CaDiCaL::Status::SATISFIABLE;
     }
 
@@ -786,6 +786,7 @@ int main(int argc, char ** argv) {
         }
     }
     options.verbosity.set(_verbosity);
+    logger.verbosity = _verbosity;
 
     if (positionalPaths.size() > 2) {
         logger.error(
@@ -804,23 +805,23 @@ int main(int argc, char ** argv) {
 
     solver->build(stdout);
     logger.section(0, "parsed arguments", false);
-    std::printf("c Using the following settings:\n");
+    logger.msg(0, "Using the following settings:");
     for (auto option : options.intOptions) {
         if (option->get() != option->def) {
-            std::printf("c  %-25s = %d\n", option->name, option->get());
+            logger.msg(0, " %-25s = %d", option->name, option->get());
         }
     }
     for (auto option : options.stringOptions) {
         if (option->get() != option->def) {
-            std::printf("c  %-25s = %s\n", option->name,
+            logger.msg(0, " %-25s = %s", option->name,
                         option->get().c_str());
         }
     }
     if (!options.cadicalOptions.empty()) {
-        std::printf("c Passing the following settings to CaDiCaL:\n");
+        logger.msg(0, "Passing the following settings to CaDiCaL:");
         for (auto & option : options.cadicalOptions) {
             solver->set_long_option(option.c_str());
-            std::printf("c  %s\n", option.c_str());
+            logger.msg(0, " %s", option.c_str());
         }
     }
 
@@ -860,9 +861,9 @@ int main(int argc, char ** argv) {
     std::vector<int> current_cube;
     std::vector<int> lit_candidates;
     // solver->simplify();
+    logger.msg(0, "starting to generate cubes for %s", options.cnfPath.get().c_str());
     localsearch_propagate_recursive(solver.get(), current_cube, cubes, lit_candidates, options.depth.get(), options.lsDepth.get(), options.rounds.get());
-
     write_icnf(options.cnfPath.get().c_str(), options.icnfPath.get().c_str(), cubes);
-    std::printf("generated cubes %d\n", static_cast<int>(cubes.size()));
+    logger.msg(0, "generated cubes: %d (written to %s)", static_cast<int>(cubes.size()), options.icnfPath.get().c_str());
     return 0;
 }
