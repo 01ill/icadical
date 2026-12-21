@@ -22,10 +22,12 @@ struct Options {
                                           "stdin"};
     iCadicalOption<std::string> icnfPath{"<output.icnf>",
                                          "path of the output icnf file", "stdout"};
+    iCadicalOption<int> noLookahead{"no-lookahead", "dont use lookahead to weigh found variables", 0};
+    iCadicalOption<int> lookaheadK{"lookahead-k", "count of lookahead variables", 40};
     iCadicalOption<int> depth{"depth", "specify maximum amount of split variables, i.e. cube length", 10};
-    iCadicalOption<int> lsDepth{"ls-depth", "specify maximum depth of local search", 3};
+    iCadicalOption<int> lsDepth{"ls-depth", "specify maximum depth of local search", 2};
     iCadicalOption<int> cutoffPct{"cutoff-pct", "cutoff branch after xx% variables have already been implied after propagate", 70};
-    iCadicalOption<int> rounds{"rounds", "rounds of local search", 50};
+    iCadicalOption<int> rounds{"rounds", "rounds of local search", 25};
     std::vector<iCadicalOption<std::string> *> stringOptions;
     std::vector<iCadicalOption<int> *> intOptions;
     // also pass explicitly given options to CaDiCaL
@@ -66,15 +68,17 @@ struct Score {
     double flips;
     double broken;
     double weight;
+    int la;
 
     Score() {
         base = 0.1;
         flips = base;
         broken = base;
         weight = base;
+        la = 0;
     }
 
-    Score(double base) : base(base), flips(base), broken(base), weight(base) { }
+    Score(double base) : base(base), flips(base), broken(base), weight(base), la(0) { }
 
     void set_flip_score(int flips, int max_flips) {
         this->flips = std::max(base, static_cast<double>(flips) / static_cast<double>(max_flips));
@@ -87,6 +91,10 @@ struct Score {
     void set_weight_score(double weight, double max_weight) {
         this->weight = std::max(base, weight / max_weight);
     };
+
+    void set_la_score(int score) {
+        this->la = score;
+    }
 
     double score() {
         return flips * broken * weight;
@@ -651,10 +659,98 @@ static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector
     }
 
     int splitter = 0;
-    for (auto lit : next_flips) {
-        if (!propagates[std::abs(lit)]) {
-            splitter = lit;
-            break;
+    bool fallback = options.noLookahead.get();
+    if (!options.noLookahead.get()) {
+        // lookahead is separate from the localsearch part
+        // we take either the newly found variables from localsearch or the older ones from the upper levels
+        int start_prop = static_cast<int>(implicates.size());
+        int best_score = 0;
+        int best_var = 0;
+        int checked = 0;
+        std::unordered_map<int, Score> la_scores;
+        for (auto lit : next_flips) {
+            if (propagates[std::abs(lit)]) {
+                continue;
+            }
+            if (checked > options.lookaheadK.get()) {
+                break;
+            }
+            checked++;
+            implicates.clear();
+            solver->reset_assumptions();
+            for (auto lit : current_cube) {
+                solver->assume(lit);
+            }
+            solver->assume(lit);
+            int la_res_p = solver->propagate();
+            if (la_res_p == CaDiCaL::Status::SATISFIABLE) {
+                logger.msg(1,"SAT AT DEPTH %d AFTER PROP", depth);
+                return CaDiCaL::Status::SATISFIABLE;
+            }
+            // if UNSAT we stop directly to not spend more work
+            if (la_res_p == CaDiCaL::Status::UNSATISFIABLE) {
+                continue;
+                // cubes.push_back(current_cube);
+                // logger.msg_nonl(1, "UNSAT AT DEPTH %d AFTER LA_PROP_POS. GENERATED CUBE: ", depth);
+                // for (int i = 0; i < depth; i++) {
+                //     logger.msg_plain(1, "%d ", current_cube[i]);
+                // }
+                // logger.msg(1, "");
+                // return 0;
+            }
+
+            solver->implied(implicates);
+            assert(static_cast<int>(implicates.size()) >= start_prop);
+            int diff_p = std::abs(static_cast<int>(implicates.size()) - start_prop);
+
+            implicates.clear();
+            solver->reset_assumptions();
+            for (auto lit : current_cube) {
+                solver->assume(lit);
+            }
+            solver->assume(-lit);
+            int la_res_n = solver->propagate();
+            if (la_res_n == CaDiCaL::Status::SATISFIABLE) {
+                logger.msg(1,"SAT AT DEPTH %d AFTER PROP", depth);
+                return CaDiCaL::Status::SATISFIABLE;
+            }
+            // if UNSAT we stop directly to not spend more work
+            if (la_res_n == CaDiCaL::Status::UNSATISFIABLE) {
+                continue;
+                // cubes.push_back(current_cube);
+                // logger.msg_nonl(1, "UNSAT AT DEPTH %d AFTER LA_PROP_NEG. GENERATED CUBE: ", depth);
+                // for (int i = 0; i < depth; i++) {
+                //     logger.msg_plain(1, "%d ", current_cube[i]);
+                // }
+                // logger.msg(1, "");
+                // return 0;
+            }
+
+            solver->implied(implicates);
+            assert(static_cast<int>(implicates.size()) >= start_prop);
+            int diff_n = std::abs(static_cast<int>(implicates.size()) - start_prop);
+
+            int score = diff_p * diff_n;
+            la_scores[std::abs(lit)].set_la_score(score);
+
+            if (score > best_score) {
+                best_score = score;
+                best_var = lit;
+            }
+        }
+        if (!best_var) {
+            fallback = true;
+        } else {
+            splitter = best_var;
+        }
+    }
+
+    if (fallback) {
+        for (auto lit : next_flips) {
+            if (!propagates[std::abs(lit)]) {
+                splitter = lit;
+                break;
+            }
         }
     }
 
@@ -732,6 +828,21 @@ int main(int argc, char ** argv) {
                 return 1;
             }
             options.depth.set(val);
+        } else if (arg == "--lookahead-k" ) {
+            if (argc <= ++i) {
+                logger.error("parse error: lookahead-k needs a number supplied");
+                return 1;
+            }
+            int val;
+            if (!CaDiCaL::parse_int_str(args[i].c_str(), val)) {
+                logger.error("parse error: lookahead-k needs an int argument "
+                             "(supplied: %s)",
+                             args[i].c_str());
+                return 1;
+            }
+            options.lookaheadK.set(val);
+        } else if (arg == "--no-lookahead") {
+            options.noLookahead.set(1);
         } else if (arg == "--ls-depth" ) {
             if (argc <= ++i) {
                 logger.error("parse error: ls-depth needs a number supplied");
