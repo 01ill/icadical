@@ -1,4 +1,6 @@
 // #define NDEBUG
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <random>
 #include <fstream>
@@ -38,7 +40,7 @@ struct Options {
     Options() {
         stringOptions = {&icnfPath, &cnfPath};
         intOptions = {
-            &verbosity,  &quiet, &depth, &rounds, &lsDepth, &cutoffPct,
+            &verbosity,  &quiet, &depth, &rounds, &lsDepth, &cutoffPct, &noLookahead, &lookaheadK,
         };
     }
 };
@@ -629,20 +631,20 @@ static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector
                 local_scores[std::abs(p.first)].set_flip_score(p.second, max_flip);
             }
         }
-        // std::vector<std::pair<int, int>> most_broken = solver->localsearch_most_broken_with_counts(100);
-        // if (!most_broken.empty() && most_broken[0].second > 0) {
-        //     int max_broken = most_broken[0].second;
-        //     for (const auto & p : most_broken) {
-        //         local_scores[std::abs(p.first)].set_broken_score(p.second, max_broken);
-        //     }
-        // }
-        // std::vector<std::pair<int, double>> weights = solver->localsearch_weights(100);
-        // if (!weights.empty() && weights[0].second > 0) {
-        //     double max_weight = weights[0].second;
-        //     for (const auto & p : weights) {
-        //         local_scores[std::abs(p.first)].set_weight_score(p.second, max_weight);
-        //     }
-        // }
+        std::vector<std::pair<int, int>> most_broken = solver->localsearch_most_broken_with_counts(100);
+        if (!most_broken.empty() && most_broken[0].second > 0) {
+            int max_broken = most_broken[0].second;
+            for (const auto & p : most_broken) {
+                local_scores[std::abs(p.first)].set_broken_score(p.second, max_broken);
+            }
+        }
+        std::vector<std::pair<int, double>> weights = solver->localsearch_weights(100);
+        if (!weights.empty() && weights[0].second > 0) {
+            double max_weight = weights[0].second;
+            for (const auto & p : weights) {
+                local_scores[std::abs(p.first)].set_weight_score(p.second, max_weight);
+            }
+        }
 
         next_flips.reserve(local_scores.size());
         for (const auto & entry : local_scores) {
@@ -664,15 +666,13 @@ static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector
         // lookahead is separate from the localsearch part
         // we take either the newly found variables from localsearch or the older ones from the upper levels
         int start_prop = static_cast<int>(implicates.size());
-        int best_score = 0;
-        int best_var = 0;
+        std::vector<std::pair<int, int>> scores;
         int checked = 0;
-        std::unordered_map<int, Score> la_scores;
         for (auto lit : next_flips) {
             if (propagates[std::abs(lit)]) {
                 continue;
             }
-            if (checked > options.lookaheadK.get()) {
+            if (checked >= options.lookaheadK.get()) {
                 break;
             }
             checked++;
@@ -731,17 +731,19 @@ static int localsearch_propagate_recursive(CaDiCaL::Solver * solver, std::vector
             int diff_n = std::abs(static_cast<int>(implicates.size()) - start_prop);
 
             int score = diff_p * diff_n;
-            la_scores[std::abs(lit)].set_la_score(score);
-
-            if (score > best_score) {
-                best_score = score;
-                best_var = lit;
-            }
+            scores.emplace_back(lit, score);
         }
-        if (!best_var) {
+        if (scores.empty()) {
             fallback = true;
         } else {
-            splitter = best_var;
+            std::sort(scores.begin(), scores.end(), [](const auto &a, const auto &b) {
+                return a.second > b.second;
+            });
+            splitter = scores[0].first;
+            next_flips.clear();
+            for (size_t i = 1; i < scores.size(); i++) {
+                next_flips.push_back(scores[i].first);
+            }
         }
     }
 
