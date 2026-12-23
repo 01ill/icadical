@@ -1,7 +1,7 @@
 CXX = /usr/bin/clang++
-CXXFLAGS = -g -Wall -Wextra -O3 -std=c++11 -pthread -pedantic
+CXXFLAGS = -g -Wall -Wextra -O3 -std=c++17 -pthread -pedantic
 CPPFLAGS = -Ibuild/include
-# CXXFLAGS = -g -Wall -Wextra -O3 -std=c++11 -pthread -pedantic -fsanitize=address
+# CXXFLAGS = -g -Wall -Wextra -O3 -std=c++17 -pthread -pedantic -fsanitize=address
 
 all: build/icadical build/ccadical build/cube_check
 
